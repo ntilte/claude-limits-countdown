@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionContextUsage, SessionRateLimit } from 'claude-code'
+import type { EngineInterface, Register, SessionContextUsage } from 'claude-code'
 
 import type { Armed, Context, Later, Limit, Reading } from '../types'
 import {
@@ -11,8 +11,39 @@ import {
   formatLeft,
   limitMeters,
   parseDelay,
+  plural,
   preview,
 } from './format'
+import { nextReset, plain } from './limits'
+import {
+  AUTONOMOUS_PROMPT,
+  AWAY_ANSWER,
+  CAPS,
+  cancelResume,
+  clearNight,
+  countTool,
+  noteQuestions,
+  nudgeOf,
+  onFailure,
+  personSpoke,
+  restoreMode,
+  resumeDue,
+  setSettings,
+} from './night'
+import {
+  add,
+  addedText,
+  closePicker,
+  edit,
+  nextCycle,
+  ordinalReset,
+  queueOf,
+  resolveChain,
+  sendDue,
+  whenOf,
+  without,
+} from './queue'
+import { LATE_MS, MIN_MS, NO_SETTINGS, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
 const limitsAt = atom({ plugin: 'limits-countdown', key: 'limitsAt' } as const, 0)
@@ -21,21 +52,19 @@ const context = atom({ plugin: 'limits-countdown', key: 'context' } as const, nu
 const compactedTo = atom({ plugin: 'limits-countdown', key: 'compactedTo' } as const, null)
 const isConfirming = atom({ plugin: 'limits-countdown', key: 'isConfirming' } as const, false)
 const isCompacting = atom({ plugin: 'limits-countdown', key: 'isCompacting' } as const, false)
-
 const queue = atom({ plugin: 'limits-countdown', key: 'queue' } as const, [])
 const armed = atom({ plugin: 'limits-countdown', key: 'armed' } as const, null)
 const isPicking = atom({ plugin: 'limits-countdown', key: 'isPicking' } as const, false)
 const isTyping = atom({ plugin: 'limits-countdown', key: 'isTyping' } as const, false)
+const settings = atom({ plugin: 'limits-countdown', key: 'settings' } as const, NO_SETTINGS)
+const isSetting = atom({ plugin: 'limits-countdown', key: 'isSetting' } as const, false)
+const resume = atom({ plugin: 'limits-countdown', key: 'resume' } as const, null)
+const night = atom({ plugin: 'limits-countdown', key: 'night' } as const, null)
+const isShowingQuestions = atom({ plugin: 'limits-countdown', key: 'isShowingQuestions' } as const, false)
 
 const STORED = 'reading'
 const STORED_BEFORE = 'limits' // 0.5.0 kept the bare list, with no time
 const TICK_MS = 15_000
-const MIN_MS = 60_000
-// A message whose time passed this long ago while the session was not
-// running is no longer sent unasked.
-const LATE_MS = 10 * MIN_MS
-// A reset is read a little late, so a message waiting for one goes after it.
-const AFTER_RESET_MS = MIN_MS
 // Rows of waiting messages the band shows; /later lists them all.
 const SHOWN = 5
 const PRESETS: readonly (readonly [number, string])[] = [
@@ -43,9 +72,6 @@ const PRESETS: readonly (readonly [number, string])[] = [
   [60, '1 ч'],
   [120, '2 ч'],
 ]
-
-const plain = (list: readonly SessionRateLimit[]): Limit[] =>
-  list.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
 
 const plainContext = ({ tokens, window, percent }: SessionContextUsage): Context => ({
   window,
@@ -81,47 +107,11 @@ async function showContext($: EngineInterface, fresh: Context) {
   if (fresh.tokens !== undefined) await update($, compactedTo, () => null)
 }
 
-// Each session holds its own messages, kept in the store so that a restart
-// of the app does not lose them.
-const laterKey = async ($: EngineInterface) => `later:${await $.session.id()}`
-
-function itemOf(value: unknown, id: number): Later | null {
-  if (typeof value !== 'object' || value === null) return null
-  const { text, dueAt, isHeld } = value as Later
-  if (typeof text !== 'string' || typeof dueAt !== 'number') return null
-  return isHeld ? { id, text, dueAt, isHeld: true } : { id, text, dueAt }
-}
-
-// Soonest first; messages due at the same moment keep the order they came in.
-const soonestFirst = (list: readonly Later[]) => [...list].sort((a, b) => a.dueAt - b.dueAt)
-
-// What the store holds: a list since 0.9.0, the one message 0.8 kept before.
-function queueOf(value: unknown): Later[] {
-  const kept = Array.isArray(value) ? value : [value]
-  return soonestFirst(kept.map((item, i) => itemOf(item, i + 1)).filter((item): item is Later => item !== null))
-}
-
-const nextId = (list: readonly Later[]) => list.reduce((max, item) => Math.max(max, item.id), 0) + 1
-
-async function edit($: EngineInterface, change: (list: readonly Later[]) => Later[]): Promise<Later[]> {
-  const list = await update($, queue, list => soonestFirst(change(list)))
-  // The copy on disk only serves a restart: without it the messages still
-  // go out while this session runs.
-  try {
-    const key = await laterKey($)
-    if (list.length === 0) await $.store.delete(key)
-    else await $.store.set(key, list)
-  } catch {
-    // kept for this run only
-  }
-  return list
-}
-
 // Messages held from before a restart: each sent on time if its time is
 // still ahead or has only just passed, otherwise it waits to be asked.
-async function restore($: EngineInterface, t: number) {
+async function restoreQueue($: EngineInterface, t: number) {
   try {
-    const kept = queueOf(await $.store.get(await laterKey($)))
+    const kept = queueOf(await $.store.get(await sessionKey($, 'later')))
     if (kept.length > 0) {
       await update($, queue, () => kept.map(item => (item.dueAt < t - LATE_MS ? { ...item, isHeld: true } : item)))
     }
@@ -134,87 +124,11 @@ async function restore($: EngineInterface, t: number) {
   }
 }
 
-async function closePicker($: EngineInterface) {
-  await update($, armed, () => null)
-  await update($, isPicking, () => false)
-  await update($, isTyping, () => false)
-}
-
-// One more message waits; resolves to how many wait now.
-async function add($: EngineInterface, text: string, dueAt: number): Promise<number> {
-  const list = await edit($, list => [...list, { id: nextId(list), text, dueAt }])
-  await closePicker($)
-  return list.length
-}
-
-const totalOf = (count: number) => (count > 1 ? ` Всего отложено: ${count}.` : '')
-
 const dueOf = (choice: Armed, t: number) => choice.at ?? t + (choice.ms ?? 0)
 
-type Reset = { at: number; kind: string }
-
-// What the band shows as 100% is spent.
-const isSpent = (limit: Limit) => Math.round(limit.percentUsed) >= 100
-
-// A limit that is spent and not yet reset: a message sent now would only be
-// refused, so it waits for the latest such reset instead.
-function spentUntil(list: readonly Limit[], t: number): Reset | null {
-  let last: Reset | null = null
-  for (const limit of list) {
-    const at = Date.parse(limit.resetsAt ?? '')
-    if (isSpent(limit) && at > t && (last === null || at > last.at)) last = { at, kind: limit.kind }
-  }
-  return last
-}
-
-// "After the reset": when the session window resets, unless a spent limit
-// (the week at 100%, say) holds every message past its own reset, which the
-// session window's would not lift.
-function nextReset(list: readonly Limit[], t: number): Reset | null {
-  const spent = spentUntil(list, t)
-  if (spent !== null) return spent
-  const at = Date.parse(list.find(limit => limit.kind === 'five_hour')?.resetsAt ?? '')
-  return at > t ? { at, kind: 'five_hour' } : null
-}
-
-let isSending = false
-
-// Sends the soonest message whose time has come, one a call, so that each
-// is a turn of its own; `id` sends that one now, whatever its time.
-async function sendDue($: EngineInterface, id?: number) {
-  if (isSending) return
-  const list = await read($, queue)
-  let item: Later | undefined
-
-  if (id === undefined) {
-    const t = await $.clock.now()
-    item = list.find(each => !each.isHeld && each.dueAt <= t)
-    if (item === undefined) return
-    const spent = spentUntil(await read($, limits), t)
-    if (spent !== null) {
-      // Every message that would fall before the reset waits for it, in order.
-      const after = spent.at + AFTER_RESET_MS
-      await edit($, list => list.map(each => (!each.isHeld && each.dueAt < after ? { ...each, dueAt: after } : each)))
-      return
-    }
-  } else {
-    item = list.find(each => each.id === id)
-  }
-  if (item === undefined) return
-
-  const sending = item
-  isSending = true
-  try {
-    await edit($, list => list.filter(each => each.id !== sending.id))
-    const sent = await $.prompt.submit({ text: sending.text, asUser: true })
-    if (sent.drop !== undefined) throw new Error(sent.drop)
-  } catch (err) {
-    await edit($, list => [...list, { ...sending, isHeld: true }])
-    $.ui.toast(`Отложенное сообщение не ушло: ${err instanceof Error ? err.message : String(err)}`)
-  } finally {
-    isSending = false
-  }
-}
+// When an armed wait sends the next message, as a person reads it.
+const armedWhen = (list: readonly Later[], choice: Armed, t: number) =>
+  choice.isReset ? ordinalReset(nextCycle(list)) : `через ${formatLeft(dueOf(choice, t) - t)}`
 
 // The wait is picked: a draft already in the prompt box is held as it is,
 // otherwise the next message the person sends is.
@@ -227,8 +141,9 @@ async function pick($: EngineInterface, choice: Armed) {
   }
 
   if (draft !== '' && !draft.startsWith('/')) {
-    await add($, draft, dueOf(choice, await $.clock.now()))
-    await $.prompt.fill({ text: '' }).catch(() => undefined)
+    const added = await add($, draft, choice)
+    if (added === null) $.ui.toast('Время сброса лимита пока неизвестно.')
+    else await $.prompt.fill({ text: '' }).catch(() => undefined)
     return
   }
 
@@ -247,11 +162,13 @@ async function tick($: EngineInterface) {
   // /clear and a compaction change the fill with no measurement of their own.
   await showContext($, plainContext((await $.session.usage()).context))
 
+  await resolveChain($, t)
+  // A continuation first: it steps aside for a message of the queue due now.
+  await resumeDue($)
   await sendDue($)
 }
 
-const whenOf = (item: Later, t: number) =>
-  item.isHeld ? 'не отправлено вовремя' : item.dueAt <= t ? 'отправляю' : `через ${formatLeft(item.dueAt - t)}`
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -267,7 +184,8 @@ export const register: Register = on => {
     await update($, compactedTo, () => null)
 
     $.clock.every(TICK_MS, () => void tick($))
-    await restore($, t)
+    await restoreQueue($, t)
+    await restoreMode($, t)
 
     return next(e)
   })
@@ -299,23 +217,71 @@ export const register: Register = on => {
     return result
   }).catch(($, e, next) => next(e)) // a fault here never stands in the compaction's way
 
-  // While a wait is picked and no message written, the next one the person
-  // sends is held instead of going out.
+  // The person's own message: one written after a picked wait is held;
+  // any other means they are back, and nothing goes on in their place.
   on('prompt.submit', async ($, e, next) => {
-    const choice = await read($, armed)
     const kind = e.origin.kind
     const isPersons = kind === 'composer' || kind === 'bridge' || kind === 'sdk'
-    if (choice === null || !isPersons || e.command !== undefined || e.isMeta || e.text.trim() === '') {
+    if (!isPersons || e.isMeta || e.text.trim() === '') return next(e)
+
+    const choice = await read($, armed)
+    if (choice === null || e.command !== undefined) {
+      if (e.command === undefined) await personSpoke($)
       return next(e)
     }
 
     const t = await $.clock.now()
-    const dueAt = dueOf(choice, t)
-    const count = await add($, e.text, dueAt)
+    const added = await add($, e.text, choice)
+    if (added === null) {
+      await $.prompt.fill({ text: e.text }).catch(() => undefined)
+      return { drop: 'Время сброса лимита пока неизвестно: сообщение вернул в поле ввода.' }
+    }
     const lost = e.attachments !== undefined && e.attachments.length > 0 ? ' Вложения не сохраняются, уйдёт только текст.' : ''
 
-    return { drop: `Отложено: отправлю через ${formatLeft(dueAt - t)}.${totalOf(count)}${lost}` }
+    return { drop: `${addedText(await read($, queue), added, t)}${lost}` }
   }).catch(($, e, next) => next(e)) // a fault here never holds a message back
+
+  // Esc on a running turn: the person is here.
+  on('session.stop', ($, e, next) => {
+    void personSpoke($)
+    return next(e)
+  })
+
+  // A turn that died on an API error: a spent limit, an overloaded API.
+  on('classic.StopFailure', async ($, e, next) => {
+    const result = await next(e)
+    await onFailure($, e.error)
+    return result
+  }).catch(($, e, next) => next(e))
+
+  // The agent stopped of itself: in autonomous mode it is sent on.
+  on('classic.Stop', async ($, e, next) => {
+    const result = await next(e)
+    if (result.block !== undefined || result.preventContinuation) return result
+    const nudge = await nudgeOf($, e)
+    return nudge === null ? result : { ...result, block: nudge }
+  }).catch(($, e, next) => next(e))
+
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if (!(await read($, settings)).autonomous) return composed
+    return {
+      sections: [...composed.sections, { id: 'limits-countdown:autonomous', text: AUTONOMOUS_PROMPT, scope: 'session' as const }],
+    }
+  }).catch(($, e, next) => next(e))
+
+  // In autonomous mode a question is answered at once: nobody is there.
+  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
+    if (!(await read($, settings)).autonomous) return next(e)
+    await noteQuestions($, e.questions.map(question => question.question))
+    return { deny: AWAY_ANSWER }
+  }).catch(($, e, next) => next(e))
+
+  // Tool calls tell an agent at work from one that only talks.
+  on('tool.call', async ($, e, next) => {
+    if (e.tool !== 'AskUserQuestion') await countTool($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'later' }, async ($, e) => {
     const args = e.args.trim()
@@ -327,7 +293,7 @@ export const register: Register = on => {
       return {
         text: [
           `Отложено сообщений: ${list.length}`,
-          ...list.map(item => `• ${whenOf(item, t)} — «${preview(item.text, 60)}»`),
+          ...list.map(item => `• ${whenOf(list, item, t)} — «${preview(item.text, 60)}»`),
         ].join('\n'),
       }
     }
@@ -343,9 +309,10 @@ export const register: Register = on => {
     const text = rest.join(' ')
     let choice: Armed | null = null
     if (/^(сброс|reset)$/i.test(first)) {
-      const reset = nextReset(await read($, limits), t)
-      if (reset === null) return { text: 'Время сброса лимита пока неизвестно.' }
-      choice = { at: reset.at + AFTER_RESET_MS }
+      if (nextCycle(list) === 1 && nextReset(await read($, limits), t) === null) {
+        return { text: 'Время сброса лимита пока неизвестно.' }
+      }
+      choice = { isReset: true }
     } else {
       const ms = parseDelay(first)
       if (ms !== null) choice = { ms }
@@ -354,14 +321,15 @@ export const register: Register = on => {
       return { text: 'Не понял время. Примеры: /later 90 текст, /later 2ч текст, /later 1ч30м текст, /later сброс текст' }
     }
 
-    const dueAt = dueOf(choice, t)
     if (text === '') {
       const picked = choice
       await update($, armed, () => picked)
-      return { text: `Следующее сообщение будет отложено на ${formatLeft(dueAt - t)}.` }
+      const when = picked.isReset ? armedWhen(list, picked, t) : `на ${formatLeft(dueOf(picked, t) - t)}`
+      return { text: `Следующее сообщение будет отложено ${when}.` }
     }
-    const count = await add($, text, dueAt)
-    return { text: `Отложено: отправлю через ${formatLeft(dueAt - t)}.${totalOf(count)}` }
+    const added = await add($, text, choice)
+    if (added === null) return { text: 'Время сброса лимита пока неизвестно.' }
+    return { text: addedText(await read($, queue), added, t) }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -373,8 +341,10 @@ export const register: Register = on => {
     const contextLine = describeContext(await read($, context), await read($, compactedTo))
     const items = await read($, queue)
     const choice = await read($, armed)
+    const pending = await read($, resume)
+    const log = await read($, night)
 
-    if (list.length === 0 && contextLine === null && items.length === 0 && choice === null) {
+    if (list.length === 0 && contextLine === null && items.length === 0 && choice === null && pending === null && log === null) {
       return next(e)
     }
 
@@ -387,6 +357,10 @@ export const register: Register = on => {
     const Svg = e.surface !== 'terminal' && 'Svg' in elements ? elements.Svg : undefined
     const picking = await read($, isPicking)
     const typing = await read($, isTyping)
+    const setting = await read($, isSetting)
+    const switches = await read($, settings)
+    const showingQuestions = await read($, isShowingQuestions)
+    const cycle = nextCycle(items)
     const reset = nextReset(list, t)
 
     const custom = async (value: string) => {
@@ -394,31 +368,115 @@ export const register: Register = on => {
       if (ms === null) $.ui.toast('Не понял время. Примеры: 90, 2ч, 1ч30м')
       else await pick($, { ms })
     }
+    const openPicker = async () => {
+      await update($, isSetting, () => false)
+      await update($, isPicking, () => true)
+    }
+    const openSettings = async () => {
+      await closePicker($)
+      await update($, isSetting, () => true)
+    }
+
+    // What the unattended modes did, until the person says they saw it.
+    const nightParts =
+      log === null
+        ? []
+        : [
+            ...(log.resumes > 0 ? [plural(log.resumes, 'продолжение', 'продолжения', 'продолжений')] : []),
+            ...(log.nudges > 0 ? [plural(log.nudges, 'подталкивание', 'подталкивания', 'подталкиваний')] : []),
+            ...(log.questions.length > 0 ? [`${plural(log.questions.length, 'вопрос', 'вопроса', 'вопросов')} на потом`] : []),
+            ...(log.isDone ? ['агент написал ГОТОВО'] : []),
+          ]
+    const nightBox =
+      log === null || (nightParts.length === 0 && log.stop === undefined) ? (
+        []
+      ) : (
+        <Box key="night" flexDirection="column" alignItems="center" rowGap={1} width="100%">
+          <Box key="night-row" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2}>
+            <Text color={nightParts.length > 0 ? 'suggestion' : 'warning'} weight="bold">
+              {nightParts.length > 0 ? `Пока тебя не было: ${nightParts.join(', ')}` : (log.stop ?? '')}
+            </Text>
+            {log.questions.length > 0 ? (
+              <Button
+                key="night-questions"
+                label={showingQuestions ? 'Скрыть вопросы' : 'Вопросы'}
+                dimColor
+                onPress={() => update($, isShowingQuestions, shown => !shown)}
+              />
+            ) : (
+              []
+            )}
+            <Button
+              key="night-ok"
+              label="Понятно"
+              dimColor
+              onPress={async () => {
+                await update($, isShowingQuestions, () => false)
+                await clearNight($)
+              }}
+            />
+          </Box>
+          {nightParts.length > 0 && log.stop !== undefined ? (
+            <Text key="night-stop" color="warning" weight="bold">
+              {log.stop}
+            </Text>
+          ) : (
+            []
+          )}
+          {showingQuestions
+            ? log.questions.map((question, i) => (
+                <Text key={`night-q-${i}`} dimColor>
+                  {`${i + 1}. ${preview(question, 100)}`}
+                </Text>
+              ))
+            : []}
+        </Box>
+      )
+
+    const resumeBox =
+      pending === null ? (
+        []
+      ) : (
+        <Box key="resume" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2}>
+          <Text color="suggestion" tabular weight="bold">
+            {pending.at <= t
+              ? 'Продолжаю…'
+              : `${pending.why === 'limit' ? 'Продолжу после сброса' : 'Продолжу после ошибки'} через ${formatLeft(pending.at - t)}`}
+          </Text>
+          <Button key="resume-now" label="Сейчас" dimColor onPress={() => void resumeDue($, true)} />
+          <Button key="resume-cancel" label="Отмена" dimColor onPress={() => void cancelResume($)} />
+        </Box>
+      )
 
     // Each waiting message on a row of its own, soonest first, the rows laid
     // out as a table: the texts from one left edge, the buttons in a column
     // on the right. A button stands taller than a line of text, so the rows
     // keep a line between them.
-    const rows = items.slice(0, SHOWN).map(item => (
-      <Box key={`later-item-${item.id}`} flexDirection="row" alignItems="center" columnGap={2}>
-        <Box flexGrow={1}>
-          <Text color={item.isHeld ? 'warning' : 'suggestion'} tabular weight="bold">
-            {item.isHeld
-              ? `Не отправлено вовремя: «${preview(item.text)}»`
-              : item.dueAt <= t
-                ? `Отправляю: «${preview(item.text)}»`
-                : `Отправлю через ${formatLeft(item.dueAt - t)}: «${preview(item.text)}»`}
-          </Text>
+    const rows = items.slice(0, SHOWN).map(item => {
+      const when = whenOf(items, item, t)
+      const line =
+        item.isHeld || item.waitsFor !== undefined || item.after !== undefined
+          ? `${capitalized(when)}: «${preview(item.text)}»`
+          : item.dueAt <= t
+            ? `Отправляю: «${preview(item.text)}»`
+            : `Отправлю ${when}: «${preview(item.text)}»`
+      return (
+        <Box key={`later-item-${item.id}`} flexDirection="row" alignItems="center" columnGap={2}>
+          <Box flexGrow={1}>
+            <Text color={item.isHeld ? 'warning' : 'suggestion'} tabular weight="bold">
+              {line}
+            </Text>
+          </Box>
+          <Button key={`later-now-${item.id}`} label="Сейчас" dimColor onPress={() => void sendDue($, item.id)} />
+          <Button
+            key={`later-cancel-${item.id}`}
+            label="Отменить"
+            dimColor
+            onPress={() => void edit($, list => without(list, item.id))}
+          />
         </Box>
-        <Button key={`later-now-${item.id}`} label="Сейчас" dimColor onPress={() => void sendDue($, item.id)} />
-        <Button
-          key={`later-cancel-${item.id}`}
-          label="Отменить"
-          dimColor
-          onPress={() => void edit($, list => list.filter(each => each.id !== item.id))}
-        />
-      </Box>
-    ))
+      )
+    })
     const queueBox =
       items.length === 0 ? (
         []
@@ -437,11 +495,31 @@ export const register: Register = on => {
         </Box>
       )
 
-    const laterRow =
-      choice !== null
+    const toggle = (key: string, isOn: boolean, label: string, flip: () => Promise<void>) => (
+      <Button key={key} label={`${isOn ? '✓' : '○'} ${label}`} {...(isOn ? { variant: 'primary' as const } : { dimColor: true })} onPress={flip} />
+    )
+    const modes = [...(switches.autoContinue ? ['автопродолжение'] : []), ...(switches.autonomous ? ['автономно'] : [])]
+
+    const laterRow = setting
+      ? [
+          toggle('set-continue', switches.autoContinue, 'Продолжать после лимита', () =>
+            setSettings($, s => ({ ...s, autoContinue: !s.autoContinue })),
+          ),
+          toggle('set-autonomous', switches.autonomous, 'Автономно', () =>
+            setSettings($, s => ({ ...s, autonomous: !s.autonomous })),
+          ),
+          <Button
+            key="set-cap"
+            label={`Потолок недели: ${switches.weekCap === null ? 'нет' : `${switches.weekCap}%`}`}
+            dimColor
+            onPress={() => setSettings($, s => ({ ...s, weekCap: CAPS[(CAPS.indexOf(s.weekCap) + 1) % CAPS.length] ?? null }))}
+          />,
+          <Button key="set-done" label="Готово" dimColor onPress={() => update($, isSetting, () => false)} />,
+        ]
+      : choice !== null
         ? [
             <Text key="later-armed" color="suggestion" weight="bold">
-              {`Напишите сообщение — уйдёт через ${formatLeft(dueOf(choice, t) - t)}`}
+              {`Напишите сообщение — уйдёт ${armedWhen(items, choice, t)}`}
             </Text>,
             <Button key="later-cancel" label="Отмена" dimColor onPress={() => void closePicker($)} />,
           ]
@@ -457,13 +535,13 @@ export const register: Register = on => {
                 ...PRESETS.map(([minutes, label]) => (
                   <Button key={`later-${minutes}`} label={label} onPress={() => void pick($, { ms: minutes * MIN_MS })} />
                 )),
-                ...(reset === null
+                ...(cycle === 1 && reset === null
                   ? []
                   : [
                       <Button
                         key="later-reset"
-                        label={reset.kind.startsWith('seven_day') ? 'после сброса недели' : 'после сброса'}
-                        onPress={() => void pick($, { at: reset.at + AFTER_RESET_MS })}
+                        label={cycle > 1 ? ordinalReset(cycle) : reset?.kind.startsWith('seven_day') ? 'после сброса недели' : 'после сброса'}
+                        onPress={() => void pick($, { isReset: true })}
                       />,
                     ]),
                 <Button key="later-other" label="другое" onPress={() => update($, isTyping, () => true)} />,
@@ -474,9 +552,23 @@ export const register: Register = on => {
                   key="later"
                   label={items.length > 0 ? 'Отложить ещё' : 'Отложить'}
                   dimColor
-                  onPress={() => update($, isPicking, () => true)}
+                  onPress={() => void openPicker()}
+                />,
+                <Button
+                  key="settings"
+                  label={modes.length === 0 ? '⚙' : `⚙ ${modes.join(', ')}`}
+                  {...(modes.length === 0 ? { dimColor: true } : {})}
+                  onPress={() => void openSettings()}
                 />,
               ]
+
+    const hint = setting ? (
+      <Text key="set-hint" dimColor>
+        Для этой сессии. Работает, пока приложение открыто и компьютер не спит.
+      </Text>
+    ) : (
+      []
+    )
 
     // The same /compact the person would type: the desktop app runs it as a
     // turn of its own, where a plugin's direct compaction is refused.
@@ -534,21 +626,25 @@ export const register: Register = on => {
               <Text key="context" color={contextLine.color} tabular weight="bold">
                 {contextLine.text}
               </Text>
-              {controls}
+              {setting ? [] : controls}
             </Box>
           )}
+          {nightBox}
+          {resumeBox}
           {queueBox}
           {laterBox}
+          {hint}
         </Box>
       )
     }
 
-    // Gauges side by side, each a label over its bar; the waiting messages
-    // below, then the buttons on a row of their own, which the time picker
-    // takes whole while it is open.
+    // Gauges side by side, each a label over its bar; below them what the
+    // unattended modes did, a waiting continuation and the waiting messages,
+    // then the buttons on a row of their own, which the time picker and the
+    // switches take whole while they are open.
     const fill = contextMeter(await read($, context), await read($, compactedTo))
     const meters = [...limitMeters(list, t), ...(fill === null ? [] : [fill])]
-    const isChoosing = choice === null && picking
+    const isChoosing = (choice === null && picking) || setting
 
     return (
       <Box flexDirection="column" alignItems="center" rowGap={1} width="100%">
@@ -570,11 +666,14 @@ export const register: Register = on => {
             </Box>
           ))}
         </Box>
+        {nightBox}
+        {resumeBox}
         {queueBox}
         <Box flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={3}>
           {fill === null || isChoosing ? [] : controls}
           {laterBox}
         </Box>
+        {hint}
       </Box>
     )
   })

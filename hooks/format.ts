@@ -117,6 +117,15 @@ export function parseDelay(raw: string): number | null {
   return ms >= MIN_MS && ms <= MAX_DELAY_MS ? ms : null
 }
 
+// "1 вопрос", "2 вопроса", "5 вопросов".
+export function plural(n: number, one: string, few: string, many: string): string {
+  const tens = n % 100
+  const units = n % 10
+  if (units === 1 && tens !== 11) return `${n} ${one}`
+  if (units >= 2 && units <= 4 && (tens < 12 || tens > 14)) return `${n} ${few}`
+  return `${n} ${many}`
+}
+
 // The start of a held message, on one line, to tell it by.
 export function preview(text: string, max = 28): string {
   const line = text.replace(/\s+/g, ' ').trim()

@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On, SessionContextUsage, SessionRateLimit } from 'claude-code'
 
-import type { Reading } from '../types'
+import type { ModeSettings, Reading } from '../types'
 import { formatLeft, formatTokens, parseDelay, preview } from '../hooks/format'
 
 const NOW = Date.parse('2026-10-16T17:06:00Z')
@@ -57,7 +57,17 @@ function world(
   on('session.usage', () => ({ value: { startedAt: NOW, ...usage } }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.measure', ($, e) => ({ changed: e.changed }))
+  // The engine beneath the new hooks: no settings hook, its own prompt, a tool that ran.
+  on('classic.StopFailure', () => ({}))
+  on('classic.Stop', () => ({}))
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'Ты помощник.', scope: 'shared' }] }))
+  on('tool.call', () => ({ result: {} }))
   return { clock, store, usage }
+}
+
+// The switches behind the ⚙, as a session kept them.
+function modes(switches: Partial<ModeSettings>) {
+  return { 'mode:one': { settings: { autoContinue: false, autonomous: false, weekCap: 90, ...switches } } }
 }
 
 // The prompt box and what was sent as the person's own.
@@ -77,7 +87,7 @@ function composer(on: On, draft = '') {
 }
 
 const START = { cwd: 'C:/', surface: 'desktop', isInteractive: true } as const
-const LATER_TEXT = /^(Отправлю|Не отправлено|Напишите)/
+const LATER_TEXT = /^(Отправлю|Не отправлено|Напишите|После)/
 // A command typed by the person, as the engine stamps it.
 const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
 
@@ -574,7 +584,7 @@ describe('after the reset', () => {
     await ui.press({ key: 'later-reset' })
 
     expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 3 д 5 ч: «Дальше»')
-    expect(store['later:one']).toEqual([{ id: 1, text: 'Дальше', dueAt: Date.parse('2026-10-19T23:01:00Z') }])
+    expect(store['later:one']).toEqual([{ id: 1, text: 'Дальше', dueAt: Date.parse('2026-10-19T23:01:00Z'), isReset: true }])
 
     // The session window resets with the week still spent: nothing goes.
     await clock.advance(3 * 60 * MIN)
@@ -741,6 +751,7 @@ describe('several messages', () => {
       'later-cancel-2',
       'compact',
       'later',
+      'settings',
     ])
   })
 })
@@ -781,5 +792,313 @@ describe('gauges on the desktop', () => {
 
     await ui.press({ key: 'later-cancel' })
     expect(await ui.find({ key: 'compact' })).toBeDefined()
+  })
+})
+
+const SPENT_SESSION: SessionRateLimit[] = [
+  { kind: 'five_hour', percentUsed: 100, resetsAt: '2026-10-16T20:00:00Z' },
+  { kind: 'seven_day', percentUsed: 40, resetsAt: '2026-10-19T23:00:00Z' },
+]
+// What the engine composes a system prompt for.
+const MODEL = {
+  model: 'claude-opus-5-5',
+  promptModel: 'claude-opus-5-5',
+  surfaces: ['desktop'],
+  tools: ['Bash'],
+  outputStyle: null,
+  traits: [],
+} as const
+const RESUMED = 'Лимит сбросился. Продолжай с того места, где остановился.'
+const NIGHT_TEXT = /^Пока тебя не было/
+const QUESTION = {
+  question: 'Какую библиотеку взять?',
+  header: 'Библиотека',
+  options: [
+    { label: 'date-fns', description: 'Лёгкая' },
+    { label: 'luxon', description: 'С часовыми поясами' },
+  ],
+  multiSelect: false,
+}
+
+describe('switches', () => {
+  test('the ⚙ opens them in place of the buttons; each is kept for the session', async ($, on) => {
+    const { store } = world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    await $.session.measure({ context: FILLED, rateLimits: LIMITS, changed: ['context'] })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+    expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙')
+    await ui.press({ key: 'settings' })
+    expect(await ui.find({ key: 'compact' })).toBeUndefined()
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.text)).toEqual([
+      '○ Продолжать после лимита',
+      '○ Автономно',
+      'Потолок недели: 90%',
+      'Готово',
+    ])
+
+    await ui.press({ key: 'set-continue' })
+    await ui.press({ key: 'set-cap' })
+    expect((await ui.find({ key: 'set-continue' }))?.text).toBe('✓ Продолжать после лимита')
+    expect((await ui.find({ key: 'set-cap' }))?.text).toBe('Потолок недели: 95%')
+    expect(store['mode:one']).toEqual({
+      settings: { autoContinue: true, autonomous: false, weekCap: 95 },
+      resume: null,
+      night: null,
+    })
+
+    await ui.press({ key: 'set-done' })
+    expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙ автопродолжение')
+    expect(await ui.find({ key: 'compact' })).toBeDefined()
+  })
+
+  test('they outlive a restart', async ($, on) => {
+    world(on, LIMITS, modes({ autoContinue: true, autonomous: true }))
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙ автопродолжение, автономно')
+  })
+})
+
+describe('auto-continue', () => {
+  test('a limit hit waits for the reset, then goes on by itself', async ($, on) => {
+    const { clock } = world(on, SPENT_SESSION, modes({ autoContinue: true }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после сброса через 2 ч 55 мин')
+
+    await clock.advance(174 * MIN)
+    expect(sent).toEqual([])
+    await clock.advance(2 * MIN)
+    expect(sent).toEqual([RESUMED])
+    expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 продолжение')
+
+    await ui.press({ key: 'night-ok' })
+    expect(await ui.find({ type: 'Text', text: NIGHT_TEXT })).toBeUndefined()
+  })
+
+  test('off, a limit hit waits for the person', async ($, on) => {
+    const { clock } = world(on, SPENT_SESSION)
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await clock.advance(180 * MIN)
+    expect(sent).toEqual([])
+  })
+
+  test('a week past its cap stops it, and says why', async ($, on) => {
+    const { clock } = world(
+      on,
+      [
+        { kind: 'five_hour', percentUsed: 100, resetsAt: '2026-10-16T20:00:00Z' },
+        { kind: 'seven_day', percentUsed: 92, resetsAt: '2026-10-19T23:00:00Z' },
+      ],
+      modes({ autoContinue: true }),
+    )
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^Неделя на/ }))?.text).toBe(
+      'Неделя на 92%, дальше сам не продолжаю (потолок 90%).',
+    )
+    await clock.advance(180 * MIN)
+    expect(sent).toEqual([])
+  })
+
+  test('a passing API error is tried again after 5 minutes; failing at once three times stops it', async ($, on) => {
+    const { clock } = world(on, LIMITS, modes({ autoContinue: true }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    for (let round = 1; round <= 3; round += 1) {
+      await $.classic.StopFailure({ error: 'overloaded' })
+      expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после ошибки через 5 мин')
+      await clock.advance(6 * MIN)
+      expect(sent).toHaveLength(round)
+    }
+    await $.classic.StopFailure({ error: 'overloaded' })
+    expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /подряд упал/ })).toBeDefined()
+  })
+
+  test('the person writing takes over from a waiting continuation', async ($, on) => {
+    const { clock } = world(on, SPENT_SESSION, modes({ autoContinue: true }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await $.prompt.submit({ text: 'Я тут', origin: { kind: 'composer' }, wait: false })
+    await clock.advance(180 * MIN)
+    expect(sent).toEqual(['Я тут'])
+  })
+
+  test('a message of the queue due at the reset goes in place of "продолжай"', async ($, on) => {
+    const { clock } = world(on, SPENT_SESSION, modes({ autoContinue: true }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.command.run({ command: 'later', args: 'сброс Дальше по плану', ...TYPED })
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await clock.advance(177 * MIN)
+    expect(sent).toEqual(['Дальше по плану'])
+  })
+})
+
+describe('autonomous', () => {
+  test('the agent is told it is alone, in its system prompt', async ($, on) => {
+    world(on, LIMITS, modes({ autonomous: true }))
+    await $.session.start(START)
+
+    const composed = await $.prompt.compose(MODEL)
+    expect(composed.sections.map(section => section.id)).toEqual(['intro', 'limits-countdown:autonomous'])
+    expect(composed.sections[1]?.text).toMatch(/ГОТОВО/)
+  })
+
+  test('off, the system prompt is left as it is', async ($, on) => {
+    world(on, LIMITS)
+    await $.session.start(START)
+
+    expect((await $.prompt.compose(MODEL)).sections.map(section => section.id)).toEqual(['intro'])
+  })
+
+  test('a question is answered for the person and kept for the morning', async ($, on) => {
+    world(on, LIMITS, modes({ autonomous: true }))
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    const asked = await $.tool.call({ tool: 'AskUserQuestion', questions: [QUESTION] })
+    expect(asked.deny).toMatch(/^Пользователь сейчас недоступен/)
+
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 вопрос на потом')
+    await ui.press({ key: 'night-questions' })
+    expect((await ui.find({ type: 'Text', text: /^1\. / }))?.text).toBe('1. Какую библиотеку взять?')
+  })
+
+  test('off, the question goes to the person', async ($, on) => {
+    world(on, LIMITS)
+    await $.session.start(START)
+
+    expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [QUESTION] })).deny).toBeUndefined()
+  })
+
+  test('a stop is sent on until the agent writes ГОТОВО', async ($, on) => {
+    world(on, LIMITS, modes({ autonomous: true }))
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    const first = await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'Сделал половину. Продолжить?' })
+    expect(first.block).toMatch(/^Пользователь сейчас недоступен/)
+
+    await $.tool.call({ tool: 'Bash', command: 'npm test' })
+    const done = await $.classic.Stop({ stop_hook_active: true, last_assistant_message: 'Всё сделано.\nГОТОВО' })
+    expect(done.block).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe(
+      'Пока тебя не было: 1 подталкивание, агент написал ГОТОВО',
+    )
+  })
+
+  test('an agent that stops twice doing nothing is let be', async ($, on) => {
+    world(on, LIMITS, modes({ autonomous: true }))
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    expect((await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'Жду ответа.' })).block).toBeDefined()
+    expect((await $.classic.Stop({ stop_hook_active: true, last_assistant_message: 'Жду ответа.' })).block).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /не продолжает/ })).toBeDefined()
+  })
+
+  test('work of its own running in the background is waited for, not pushed', async ($, on) => {
+    world(on, LIMITS, modes({ autonomous: true }))
+    await $.session.start(START)
+
+    const stopped = await $.classic.Stop({
+      stop_hook_active: false,
+      last_assistant_message: 'Жду, пока соберётся.',
+      background_tasks: [{ id: 'build', type: 'local_bash', status: 'running', description: 'npm run build' }],
+    } as never)
+    expect(stopped.block).toBeUndefined()
+  })
+
+  test('off, the agent stops as it always did', async ($, on) => {
+    world(on, LIMITS)
+    await $.session.start(START)
+
+    expect((await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'Продолжить?' })).block).toBeUndefined()
+  })
+})
+
+describe('a chain of resets', () => {
+  test('each next message waits for the reset after the one before it', async ($, on) => {
+    const { clock } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Первое')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const rows = async () => (await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)
+
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после сброса')
+    await ui.press({ key: 'later-reset' })
+
+    box.text = 'Второе'
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после 2-го сброса')
+    await ui.press({ key: 'later-reset' })
+
+    box.text = 'Третье'
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после 3-го сброса')
+    await ui.press({ key: 'later-reset' })
+
+    expect(await rows()).toEqual([
+      'Отправлю через 2 ч 55 мин: «Первое»',
+      'После 2-го сброса: «Второе»',
+      'После 3-го сброса: «Третье»',
+    ])
+
+    await clock.advance(176 * MIN)
+    expect(sent).toEqual(['Первое'])
+    expect(await rows()).toEqual(['После следующего сброса: «Второе»', 'После 2-го сброса: «Третье»'])
+
+    // The first message opened a new window: its reset is the second one's time.
+    await $.session.measure({
+      context: { window: 200_000 },
+      rateLimits: [{ kind: 'five_hour', percentUsed: 3, resetsAt: '2026-10-17T01:00:00Z' }],
+      changed: ['rateLimits'],
+    })
+    await clock.advance(15_000)
+    expect(await rows()).toEqual(['Отправлю через 4 ч 58 мин: «Второе»', 'После 2-го сброса: «Третье»'])
+  })
+
+  test('a link cancelled hands its place to the next one', async ($, on) => {
+    world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.command.run({ command: 'later', args: 'сброс Первое', ...TYPED })
+    expect((await $.command.run({ command: 'later', args: 'сброс Второе', ...TYPED })).text).toBe(
+      'Отложено: уйдёт после 2-го сброса. Всего отложено: 2.',
+    )
+    await ui.press({ key: 'later-cancel-1' })
+
+    expect((await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)).toEqual([
+      'Отправлю через 2 ч 55 мин: «Второе»',
+    ])
   })
 })
