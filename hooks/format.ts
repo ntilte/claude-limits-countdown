@@ -23,6 +23,9 @@ export function formatLeft(ms: number): string {
   return `${m} мин`
 }
 
+// "через 2 ч", "меньше чем через минуту".
+export const formatIn = (ms: number) => (ms < 60_000 ? 'меньше чем через минуту' : `через ${formatLeft(ms)}`)
+
 function rank(kind: string): number {
   const i = ORDER.indexOf(kind)
   return i === -1 ? ORDER.length : i
@@ -57,7 +60,7 @@ export function describeLimits(limits: readonly Limit[], now: number): Row[] {
       if (Number.isNaN(resetsAt)) return { text: `${label}: ${percent}%`, color }
       if (resetsAt <= now) return { text: `${label}: лимит обновился`, color: 'success' }
 
-      return { text: `${label}: ${percent}%, сброс через ${formatLeft(resetsAt - now)}`, color }
+      return { text: `${label}: ${percent}%, сброс ${formatIn(resetsAt - now)}`, color }
     })
 }
 

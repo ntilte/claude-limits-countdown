@@ -1,0 +1,727 @@
+import { describe, expect } from 'claude-code/testing'
+import type { SessionRateLimit } from 'claude-code'
+
+import { parseDelay, preview } from '../hooks/format'
+import { ASLEEP, BAND, composer, FILLED, finish, LATER_TEXT, LIMITS, MIN, modes, NOW, say, SPENT_SESSION, START, test, TICK, turn, TYPED, world } from './world'
+
+describe('parseDelay', () => {
+  test('minutes, hours and both, in Russian or Latin letters', async () => {
+    expect(parseDelay('90')).toBe(90 * MIN)
+    expect(parseDelay('2ч')).toBe(120 * MIN)
+    expect(parseDelay('1ч30м')).toBe(90 * MIN)
+    expect(parseDelay('1 ч 30 мин')).toBe(90 * MIN)
+    expect(parseDelay('1.5h')).toBe(90 * MIN)
+    expect(parseDelay('1,5 часа')).toBe(90 * MIN)
+    expect(parseDelay('45m')).toBe(45 * MIN)
+    expect(parseDelay('1:30')).toBe(90 * MIN)
+  })
+
+  test('refuses what is no time, too short or too long', async () => {
+    expect(parseDelay('')).toBeNull()
+    expect(parseDelay('завтра')).toBeNull()
+    expect(parseDelay('0')).toBeNull()
+    expect(parseDelay('999ч')).toBeNull()
+  })
+
+  test('preview keeps one short line', async () => {
+    expect(preview('Продолжай')).toBe('Продолжай')
+    expect(preview('a\n b', 10)).toBe('a b')
+    expect(preview('x'.repeat(40), 10)).toBe('xxxxxxxxx…')
+  })
+})
+
+describe('send later', () => {
+  test('holds the draft, counts down and sends it on time', async ($, on) => {
+    const { clock, skip, store } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Продолжай работу')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+
+    expect(box.text).toBe('')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Продолжай работу»')
+    expect(store['later:one']).toEqual([{ id: 1, text: 'Продолжай работу', dueAt: NOW + 30 * MIN }])
+
+    await skip(29 * MIN)
+    expect(sent).toEqual([])
+
+    await clock.advance(2 * MIN)
+    expect(sent).toEqual(['Продолжай работу'])
+    expect(store['later:one']).toBeUndefined()
+    expect(await ui.find({ key: 'later' })).toBeDefined()
+  })
+
+  test('with an empty box the next message sent is held', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-other' })
+    await ui.input({ key: 'later-custom', text: '1ч30м' })
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe(
+      'Напиши сообщение — уйдёт через 1 ч 30 мин',
+    )
+
+    const entered = await $.prompt.submit({ text: 'Проверь сборку', origin: { kind: 'composer' }, wait: false })
+    expect(entered.drop).toBe('Отложено: отправлю через 1 ч 30 мин.')
+    expect(sent).toEqual([])
+
+    await skip(91 * MIN)
+    expect(sent).toEqual(['Проверь сборку'])
+
+    // Nothing is armed any more: the next message goes straight through.
+    await $.prompt.submit({ text: 'Сразу', origin: { kind: 'composer' }, wait: false })
+    expect(sent).toEqual(['Проверь сборку', 'Сразу'])
+  })
+
+  test('"После сброса" waits for the session window to reset', async ($, on) => {
+    const { clock, skip } = world(on, LIMITS)
+    const { sent } = composer(on, 'Дальше')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-reset' })
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 2 ч 55 мин: «Дальше»')
+
+    await skip(174 * MIN)
+    expect(sent).toEqual([])
+    await clock.advance(2 * MIN)
+    expect(sent).toEqual(['Дальше'])
+  })
+
+  test('a spent limit pushes the message past its reset', async ($, on) => {
+    const { skip } = world(on, [{ kind: 'five_hour', percentUsed: 100, resetsAt: '2026-10-16T20:00:00Z' }])
+    const { sent } = composer(on, 'Дальше')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+    await skip(31 * MIN)
+
+    expect(sent).toEqual([])
+    await skip(160 * MIN)
+    expect(sent).toEqual(['Дальше'])
+  })
+
+  test('cancel drops it, "Сейчас" sends at once', async ($, on) => {
+    const { clock, skip, store } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Раз')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-60' })
+    await ui.press({ key: 'later-cancel-1' })
+    expect(store['later:one']).toBeUndefined()
+    await skip(61 * MIN)
+    expect(sent).toEqual([])
+
+    box.text = 'Два'
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-60' })
+    await ui.press({ key: 'later-now-1' })
+    await clock.settle()
+    expect(sent).toEqual(['Два'])
+  })
+
+  test('survives a restart; one long overdue waits to be asked', async ($, on) => {
+    const { clock, skip } = world(on, LIMITS, { 'later:one': { text: 'Старое', dueAt: NOW - 60 * MIN } })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Не отправлено вовремя: «Старое»')
+    await skip(5 * MIN)
+    expect(sent).toEqual([])
+
+    await ui.press({ key: 'later-now-1' })
+    await clock.settle()
+    expect(sent).toEqual(['Старое'])
+  })
+
+  test('one still ahead after a restart goes out on time', async ($, on) => {
+    const { skip } = world(on, LIMITS, { 'later:one': { text: 'Скоро', dueAt: NOW + 5 * MIN } })
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await skip(6 * MIN)
+    expect(sent).toEqual(['Скоро'])
+  })
+
+  test('/later takes the time and the text', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    const ran = await $.command.run({ command: 'later', args: '2ч Запусти тесты', ...TYPED })
+    expect(ran.text).toBe('Отложено: отправлю через 2 ч.')
+    expect((await $.command.run({ command: 'later', args: 'когда-нибудь', ...TYPED })).text).toMatch(/^Не понял время/)
+
+    await skip(121 * MIN)
+    expect(sent).toEqual(['Запусти тесты'])
+  })
+})
+
+// The week spent, the session window fresh: only the week's reset lets a message through.
+const WEEK_SPENT: SessionRateLimit[] = [
+  { kind: 'five_hour', percentUsed: 0, resetsAt: '2026-10-16T20:00:00Z' },
+  { kind: 'seven_day', percentUsed: 100, resetsAt: '2026-10-19T23:00:00Z' },
+]
+
+describe('after the reset', () => {
+  test('a spent week waits for the week, not the session window', async ($, on) => {
+    const { skip, store } = world(on, WEEK_SPENT)
+    const { sent } = composer(on, 'Дальше')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после сброса недели')
+    await ui.press({ key: 'later-reset' })
+
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 3 д 5 ч: «Дальше»')
+    expect(store['later:one']).toEqual([{ id: 1, text: 'Дальше', dueAt: Date.parse('2026-10-19T23:01:00Z'), isReset: true }])
+
+    // The session window resets with the week still spent: nothing goes.
+    await skip(3 * 60 * MIN)
+    expect(sent).toEqual([])
+  })
+
+  test('/later сброс takes the week too', async ($, on) => {
+    world(on, WEEK_SPENT)
+    composer(on)
+    await $.session.start(START)
+
+    const ran = await $.command.run({ command: 'later', args: 'сброс Дальше', ...TYPED })
+    expect(ran.text).toBe('Отложено: отправлю через 3 д 5 ч.')
+  })
+
+  test('with nothing spent it is the session window', async ($, on) => {
+    world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+
+    const ran = await $.command.run({ command: 'later', args: 'сброс Дальше', ...TYPED })
+    expect(ran.text).toBe('Отложено: отправлю через 2 ч 55 мин.')
+  })
+
+  test('both spent: the later of the two resets', async ($, on) => {
+    world(on, [
+      { kind: 'five_hour', percentUsed: 100, resetsAt: '2026-10-16T20:00:00Z' },
+      { kind: 'seven_day', percentUsed: 100, resetsAt: '2026-10-19T23:00:00Z' },
+    ])
+    composer(on)
+    await $.session.start(START)
+
+    const ran = await $.command.run({ command: 'later', args: 'сброс Дальше', ...TYPED })
+    expect(ran.text).toBe('Отложено: отправлю через 3 д 5 ч.')
+  })
+})
+
+describe('several messages', () => {
+  const LATER_ROWS = { type: 'Text', text: LATER_TEXT } as const
+
+  test('one after another, each with its own time', async ($, on) => {
+    const { store } = world(on, LIMITS)
+    const { box } = composer(on, 'Первое')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-other' })
+    await ui.input({ key: 'later-custom', text: '5ч5м' })
+    expect(box.text).toBe('')
+
+    box.text = 'Второе'
+    expect((await ui.find({ key: 'later' }))?.text).toBe('Отложить ещё')
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-other' })
+    await ui.input({ key: 'later-custom', text: '10ч10м' })
+
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 5 ч 5 мин: «Первое»', 'Отправлю через 10 ч 10 мин: «Второе»'])
+    expect(store['later:one']).toEqual([
+      { id: 1, text: 'Первое', dueAt: NOW + 305 * MIN },
+      { id: 2, text: 'Второе', dueAt: NOW + 610 * MIN },
+    ])
+  })
+
+  test('each goes out at its own time, soonest first', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Через час')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-60' })
+    box.text = 'Через полчаса'
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Через полчаса»', 'Отправлю через 1 ч: «Через час»'])
+
+    await skip(31 * MIN)
+    expect(sent).toEqual(['Через полчаса'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 29 мин: «Через час»'])
+
+    await skip(30 * MIN)
+    expect(sent).toEqual(['Через полчаса', 'Через час'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual([])
+    expect((await ui.find({ key: 'later' }))?.text).toBe('Отложить')
+  })
+
+  test('held by a spent limit, they keep their order and go one by one', async ($, on) => {
+    const { clock, skip } = world(on, [{ kind: 'five_hour', percentUsed: 100, resetsAt: '2026-10-16T20:00:00Z' }])
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.command.run({ command: 'later', args: '30 Раз', ...TYPED })
+    expect((await $.command.run({ command: 'later', args: '1ч Два', ...TYPED })).text).toBe(
+      'Отложено: отправлю через 1 ч. Всего отложено: 2.',
+    )
+
+    await skip(31 * MIN)
+    expect(sent).toEqual([])
+    expect((await $.command.run({ command: 'later', args: '', ...TYPED })).text).toBe(
+      'Отложено сообщений: 2\n• через 2 ч 24 мин — «Раз»\n• через 2 ч 24 мин — «Два»',
+    )
+
+    // 20:01:05: the first went on the tick at 20:01, the second waits for the next one.
+    await skip(144 * MIN + 5_000)
+    expect(sent).toEqual(['Раз'])
+    await clock.advance(TICK)
+    expect(sent).toEqual(['Раз', 'Два'])
+  })
+
+  test('pressed as its time comes, it still goes once', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await $.command.run({ command: 'later', args: '1ч Первое', ...TYPED })
+    await $.command.run({ command: 'later', args: '1ч Второе', ...TYPED })
+
+    await Promise.all([ui.press({ key: 'later-now-1' }), skip(61 * MIN)])
+    await skip(5 * MIN)
+    expect(sent.sort()).toEqual(['Второе', 'Первое'])
+  })
+
+  test('cancel takes one, the others stay; /later отмена takes all', async ($, on) => {
+    const { store } = world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.command.run({ command: 'later', args: '30 Раз', ...TYPED })
+    await $.command.run({ command: 'later', args: '1ч Два', ...TYPED })
+    await $.command.run({ command: 'later', args: '2ч Три', ...TYPED })
+
+    await ui.press({ key: 'later-cancel-2' })
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Раз»', 'Отправлю через 2 ч: «Три»'])
+    expect((store['later:one'] as unknown[]).length).toBe(2)
+
+    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отложенные сообщения отменены: 2.')
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual([])
+    expect(store['later:one']).toBeUndefined()
+  })
+
+  test('a list kept before a restart comes back whole', async ($, on) => {
+    const { skip } = world(on, LIMITS, {
+      'later:one': [
+        { id: 4, text: 'Скоро', dueAt: NOW + 5 * MIN },
+        { id: 7, text: 'Позже', dueAt: NOW + 20 * MIN },
+      ],
+    })
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await skip(6 * MIN)
+    expect(sent).toEqual(['Скоро'])
+    await skip(15 * MIN)
+    expect(sent).toEqual(['Скоро', 'Позже'])
+  })
+
+  test('on the desktop the messages sit between the bars and the buttons', async ($, on) => {
+    world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    await $.command.run({ command: 'later', args: '30 Раз', ...TYPED })
+    await $.command.run({ command: 'later', args: '1ч Два', ...TYPED })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Раз»', 'Отправлю через 1 ч: «Два»'])
+    // A line between the rows, so the buttons do not run into each other;
+    // the rows as wide as the widest, the buttons lined up on the right.
+    const list = await ui.find({ key: 'later-list' })
+    expect(list?.props.rowGap).toBe(1)
+    expect(list?.props.alignItems).toBe('stretch')
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([
+      'later-now-1',
+      'later-cancel-1',
+      'later-now-2',
+      'later-cancel-2',
+      'compact',
+      'later',
+      'sleep',
+      'settings',
+    ])
+  })
+})
+
+describe('a chain of resets', () => {
+  test('each next message waits for the reset after the one before it', async ($, on) => {
+    const { clock, skip } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Первое')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const rows = async () => (await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)
+
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после сброса')
+    await ui.press({ key: 'later-reset' })
+
+    box.text = 'Второе'
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после 2-го сброса')
+    await ui.press({ key: 'later-reset' })
+
+    box.text = 'Третье'
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после 3-го сброса')
+    await ui.press({ key: 'later-reset' })
+
+    expect(await rows()).toEqual([
+      'Отправлю через 2 ч 55 мин: «Первое»',
+      'После 2-го сброса: «Второе»',
+      'После 3-го сброса: «Третье»',
+    ])
+
+    await skip(176 * MIN)
+    expect(sent).toEqual(['Первое'])
+    expect(await rows()).toEqual(['После следующего сброса: «Второе»', 'После 2-го сброса: «Третье»'])
+
+    // The first message opened a new window: its reset is the second one's time.
+    await clock.advance(5_000)
+    await $.session.measure({
+      context: { window: 200_000 },
+      rateLimits: [{ kind: 'five_hour', percentUsed: 3, resetsAt: '2026-10-17T01:00:00Z' }],
+      changed: ['rateLimits'],
+    })
+    await clock.advance(TICK)
+    expect(await rows()).toEqual(['Отправлю через 4 ч 58 мин: «Второе»', 'После 2-го сброса: «Третье»'])
+  })
+
+  test('a link cancelled hands its place to the next one', async ($, on) => {
+    world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.command.run({ command: 'later', args: 'сброс Первое', ...TYPED })
+    expect((await $.command.run({ command: 'later', args: 'сброс Второе', ...TYPED })).text).toBe(
+      'Отложено: уйдёт после 2-го сброса. Всего отложено: 2.',
+    )
+    await ui.press({ key: 'later-cancel-1' })
+
+    expect((await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)).toEqual([
+      'Отправлю через 2 ч 55 мин: «Второе»',
+    ])
+  })
+})
+
+describe('once Claude is done', () => {
+  const NEXT = 'later-next'
+
+  test('offered while Claude works; goes after the turn, not into it', async ($, on) => {
+    const { clock } = world(on, LIMITS)
+    const { sent } = composer(on, 'Теперь тесты')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later' })
+    expect(await ui.find({ key: NEXT })).toBeUndefined()
+    await ui.press({ key: 'later-cancel' })
+
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: NEXT }))?.text).toBe('когда закончит')
+    await ui.press({ key: NEXT })
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Когда закончит: «Теперь тесты»')
+    await clock.advance(MIN)
+    expect(sent).toEqual([])
+
+    await finish($)
+    await clock.advance(2 * TICK)
+    expect(sent).toEqual(['Теперь тесты'])
+    expect(await ui.find({ type: 'Text', text: LATER_TEXT })).toBeUndefined()
+  })
+
+  test('several go one behind another, each after the turn of the one before', async ($, on) => {
+    const { clock, store } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Первое')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const rows = async () => (await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)
+
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await ui.press({ key: 'later' })
+    await ui.press({ key: NEXT })
+    await ui.press({ key: 'later' })
+    expect((await ui.find({ key: NEXT }))?.text).toBe('следом')
+    await ui.press({ key: NEXT })
+    expect((await ui.find({ type: 'Text', text: /^Напиши/ }))?.text).toBe('Напиши сообщение — уйдёт следом')
+    expect((await say($, 'Второе')).drop).toBe('Отложено: уйдёт следом. Всего отложено: 2.')
+
+    expect(await rows()).toEqual(['Когда закончит: «Первое»', 'Следом: «Второе»'])
+    expect(store['later:one']).toMatchObject([
+      { id: 1, text: 'Первое', isNext: true },
+      { id: 2, text: 'Второе', isNext: true },
+    ])
+    expect(box.text).toBe('')
+
+    await finish($)
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Первое'])
+    expect(await rows()).toEqual(['Когда закончит: «Второе»'])
+
+    await turn($)
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Первое', 'Второе'])
+  })
+
+  test('/later потом; a turn stopped by hand is no end', async ($, on) => {
+    const { clock } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.turn.start({ text: '', turnId: 'turn' })
+    expect((await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })).text).toBe(
+      'Отложено: уйдёт, когда Claude закончит.',
+    )
+    expect((await $.command.run({ command: 'later', args: '', ...TYPED })).text).toBe('Отложено сообщений: 1\n• когда закончит — «Дальше»')
+    await $.session.stop({ isTurnRunning: true, source: 'user' })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 'turn', reason: 'aborted' })
+    await clock.advance(MIN)
+    expect(sent).toEqual([])
+
+    await say($, 'Иначе')
+    await turn($)
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Иначе', 'Дальше'])
+  })
+
+  test('shown above the messages that have a time', async ($, on) => {
+    world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await $.turn.start({ text: '', turnId: 'turn' })
+
+    for (const args of ['2ч Раз', 'потом Два', '30 Три']) await $.command.run({ command: 'later', args, ...TYPED })
+    expect((await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)).toEqual([
+      'Когда закончит: «Два»',
+      'Отправлю через 30 мин: «Три»',
+      'Отправлю через 2 ч: «Раз»',
+    ])
+  })
+
+  test('with Claude free already, there is nothing to wait for', async ($, on) => {
+    const { clock } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const working = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: 'desktop' })
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+    expect((await $.command.run({ command: 'later', args: 'потом Раз', ...TYPED })).text).toBe('Claude сейчас свободен, отправляю.')
+    await clock.advance(TICK)
+    expect(sent).toEqual(['Раз'])
+
+    // Picked while Claude worked, written once it was done.
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await working.press({ key: 'later' })
+    await working.press({ key: NEXT })
+    expect(await working.find({ type: 'Text', text: /^Claude сейчас занят/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Claude сейчас занят/ })).toBeUndefined()
+    await finish($)
+    expect((await say($, 'Два')).drop).toBeUndefined()
+    expect(sent).toEqual(['Раз', 'Два'])
+    expect(await ui.find({ type: 'Text', text: /^Напиши/ })).toBeUndefined()
+    expect(await ui.find({ key: 'later' })).toBeDefined()
+  })
+
+  test('ten seconds after the end, not at the next tick', async ($, on) => {
+    const { clock } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })
+
+    await clock.advance(TICK + 1_000)
+    await finish($)
+    await clock.advance(9_000)
+    expect(sent).toEqual([])
+    await clock.advance(1_000)
+    expect(sent).toEqual(['Дальше'])
+  })
+
+  test('waits for the work left in the background, but not for a server left on', async ($, on) => {
+    const { clock, skip } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.command.run({ command: 'later', args: 'потом Раз', ...TYPED })
+    await $.command.run({ command: 'later', args: 'потом Два', ...TYPED })
+    await $.command.run({ command: 'later', args: 'потом Три', ...TYPED })
+
+    // A render: its end brings Claude back, and the turn that follows is the last.
+    await finish($, { reply: 'Рендер идёт, жду.', tasks: [{ type: 'shell' }] })
+    await skip(50 * MIN)
+    expect(sent).toEqual([])
+    await turn($)
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Раз'])
+
+    // A server never ends: past an hour it is not waited for.
+    await turn($, { reply: 'Плеер открыт.', tasks: [{ type: 'shell' }] })
+    await skip(59 * MIN)
+    expect(sent).toEqual(['Раз'])
+    await skip(2 * MIN)
+    expect(sent).toEqual(['Раз', 'Два'])
+
+    // A helper or a wakeup of its own always brings it back.
+    await turn($, { reply: 'Проверю утром.', crons: [{ recurring: false }] })
+    await skip(180 * MIN)
+    expect(sent).toEqual(['Раз', 'Два'])
+  })
+
+  test('not while something waits for the person', async ($, on) => {
+    const { clock, session } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })
+
+    await finish($)
+    session.status = 'waiting'
+    await clock.advance(MIN)
+    expect(sent).toEqual([])
+    session.status = 'idle'
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Дальше'])
+  })
+
+  test('a limit in the middle is waited out first, with no switch turned on', async ($, on) => {
+    const { clock, skip } = world(on, SPENT_SESSION)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await skip(174 * MIN)
+    expect(sent).toEqual([])
+    await skip(2 * MIN)
+    expect(sent).toEqual(['Лимит сбросился. Продолжай с того места, где остановился.'])
+
+    await turn($)
+    await clock.advance(MIN)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toBe('Дальше')
+  })
+
+  test('kept over a restart, for the next time Claude is done', async ($, on) => {
+    const { clock } = world(on, LIMITS, { 'later:one': [{ id: 3, text: 'Дальше', dueAt: Number.MAX_SAFE_INTEGER, isNext: true }] })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await clock.advance(MIN)
+    expect(sent).toEqual([])
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Когда закончит: «Дальше»')
+    await turn($)
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Дальше'])
+  })
+
+  test('at night ГОТОВО is the end, whatever still runs', async ($, on) => {
+    const { clock } = world(on, LIMITS, modes({ away: ASLEEP }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })
+
+    await finish($, { reply: 'Ролик готов.\n\nГОТОВО', tasks: [{ type: 'shell' }] })
+    expect((await ui.find({ type: 'Text', text: /^Пока тебя не было/ }))?.text).toBe('Пока тебя не было: Claude написал ГОТОВО')
+    await clock.advance(MIN)
+    expect(sent).toEqual(['Дальше'])
+
+    // The next task is under way: the last one's ГОТОВО no longer stands for it.
+    await $.turn.start({ text: '', turnId: 'turn' })
+    expect((await ui.find({ type: 'Text', text: /^Пока тебя не было/ }))?.text).toBe('Пока тебя не было: 1 задание из очереди')
+  })
+})
+
+// After Stop the engine refuses what a mod sends by itself, until the person
+// has sent something with their own hand.
+describe('after Stop', () => {
+  const STOPPED = /^Claude остановлен: отложенное/
+
+  test('a draft is left for the person to send, and then goes on time', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { box, sent } = composer(on, 'Собери обложку')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+    await $.session.stop({ isTurnRunning: true, source: 'user' })
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-60' })
+    expect(box.text).toBe('Собери обложку')
+    expect((await ui.find({ type: 'Text', text: /^Нажми Enter/ }))?.text).toBe('Нажми Enter — сообщение уйдёт через 1 ч')
+    expect(await ui.find({ type: 'Text', text: /отправить сообщение нужно самому/ })).toBeDefined()
+
+    expect((await say($, box.text)).drop).toBe('Отложено: отправлю через 1 ч.')
+    expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
+    await skip(61 * MIN)
+    expect(sent).toEqual(['Собери обложку'])
+  })
+
+  test('what was put off before it says it will not go, and waits for a press', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await $.command.run({ command: 'later', args: '1ч Собери обложку', ...TYPED })
+    await $.command.run({ command: 'later', args: '2ч Проверь звук', ...TYPED })
+    expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
+
+    await $.session.stop({ isTurnRunning: true, source: 'user' })
+    expect(await ui.find({ type: 'Text', text: STOPPED })).toBeDefined()
+    await skip(61 * MIN)
+    expect(sent).toEqual([])
+    expect((await ui.find({ type: 'Text', text: /^Не отправлено/ }))?.text).toBe('Не отправлено вовремя: «Собери обложку»')
+
+    // The press is the person's own word: the rest goes by itself again.
+    await ui.press({ key: 'later-now-1' })
+    expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
+    await skip(61 * MIN)
+    expect(sent).toEqual(['Собери обложку', 'Проверь звук'])
+  })
+
+  test('the person’s own word lifts it', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await $.command.run({ command: 'later', args: '1ч Собери обложку', ...TYPED })
+
+    await $.session.stop({ isTurnRunning: true, source: 'user' })
+    await say($, 'Сделай иначе')
+    expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
+    await skip(61 * MIN)
+    expect(sent).toEqual(['Сделай иначе', 'Собери обложку'])
+  })
+})

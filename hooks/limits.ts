@@ -1,6 +1,6 @@
 import type { SessionRateLimit } from 'claude-code'
 
-import type { Limit } from '../types'
+import type { Limit, Warned } from '../types'
 
 export type Reset = { at: number; kind: string }
 
@@ -42,3 +42,35 @@ export function overCap(list: readonly Limit[], cap: number | null): number | nu
   const week = weekUsed(list)
   return cap !== null && week !== null && Math.round(week) >= cap ? Math.round(week) : null
 }
+
+export type Near = { kind: string; percent: number; resetsAt: number; level: number }
+
+// From which share of a limit Claude is told of it, and told again. The week
+// lasts longer, so it is mentioned later.
+const NEAR = [80, 90, 95]
+const NEAR_WEEK = [90, 97]
+// A window's reset is read to within a few minutes from one reading to the next.
+const SAME_WINDOW_MS = 10 * 60_000
+
+// The limits running out now, the session window first.
+export function nearLimits(list: readonly Limit[], t: number): Near[] {
+  const near: Near[] = []
+  for (const { kind, percentUsed, resetsAt } of list) {
+    const steps = kind === 'five_hour' ? NEAR : kind.startsWith('seven_day') ? NEAR_WEEK : []
+    const percent = Math.round(percentUsed)
+    const level = steps.filter(step => percent >= step).length
+    const at = Date.parse(resetsAt ?? '')
+    if (level > 0 && at > t) near.push({ kind, percent, resetsAt: at, level })
+  }
+  return near.sort((a, b) => Number(b.kind === 'five_hour') - Number(a.kind === 'five_hour'))
+}
+
+// Whether one of them has come nearer than Claude was told.
+export const isNews = (near: readonly Near[], told: Warned): boolean =>
+  near.some(({ kind, level, resetsAt }) => {
+    const before = told[kind]
+    return before === undefined || Math.abs(before.resetsAt - resetsAt) > SAME_WINDOW_MS || level > before.level
+  })
+
+export const warnedOf = (near: readonly Near[]): Warned =>
+  Object.fromEntries(near.map(({ kind, level, resetsAt }) => [kind, { level, resetsAt }]))

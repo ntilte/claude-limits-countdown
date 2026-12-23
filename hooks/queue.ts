@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
-import type { Armed, Later, Limit } from '../types'
-import { formatLeft } from './format'
+import type { Armed, Later, Limit, Work } from '../types'
+import { formatIn } from './format'
 import { nextReset, spentUntil } from './limits'
-import { AFTER_RESET_MS, PENDING, sessionKey } from './state'
+import { noteSent } from './night'
+import { AFTER_RESET_MS, NO_WORK, PENDING, PRESSED, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
 const limitsAt = atom({ plugin: 'limits-countdown', key: 'limitsAt' } as const, 0)
@@ -12,13 +13,22 @@ const queue = atom({ plugin: 'limits-countdown', key: 'queue' } as const, [])
 const armed = atom({ plugin: 'limits-countdown', key: 'armed' } as const, null)
 const isPicking = atom({ plugin: 'limits-countdown', key: 'isPicking' } as const, false)
 const isTyping = atom({ plugin: 'limits-countdown', key: 'isTyping' } as const, false)
+const isStopped = atom({ plugin: 'limits-countdown', key: 'isStopped' } as const, false)
+const work = atom({ plugin: 'limits-countdown', key: 'work' } as const, NO_WORK)
+const resume = atom({ plugin: 'limits-countdown', key: 'resume' } as const, null)
 
-// Soonest first; messages due at the same moment keep the order they came in.
-export const soonestFirst = (list: readonly Later[]) => [...list].sort((a, b) => a.dueAt - b.dueAt)
+// A finished turn is left alone this long: a notification may start the next
+// one, and a person at the keyboard has time to call the message off.
+export const GRACE_MS = 10_000
+
+// The order the band shows: what waits for the person's word, then for Claude
+// to finish, then for its time, soonest first. Equals keep the order they came in.
+const rankOf = (item: Later) => (item.isHeld ? 0 : item.isNext ? 1 : 2)
+export const inOrder = (list: readonly Later[]) => [...list].sort((a, b) => rankOf(a) - rankOf(b) || a.dueAt - b.dueAt)
 
 function itemOf(value: unknown, id: number): Later | null {
   if (typeof value !== 'object' || value === null) return null
-  const { text, dueAt, isHeld, isReset, waitsFor, after } = value as Later
+  const { text, dueAt, isHeld, isReset, waitsFor, after, isNext } = value as Later
   if (typeof text !== 'string' || typeof dueAt !== 'number') return null
   return {
     id,
@@ -28,6 +38,7 @@ function itemOf(value: unknown, id: number): Later | null {
     ...(isReset ? { isReset: true } : {}),
     ...(typeof waitsFor === 'number' ? { waitsFor } : {}),
     ...(typeof after === 'number' ? { after } : {}),
+    ...(isNext ? { isNext: true } : {}),
   }
 }
 
@@ -44,13 +55,13 @@ export function queueOf(value: unknown): Later[] {
     const item = itemOf(each, idOf(each) ?? next++)
     if (item !== null) list.push(item)
   }
-  return soonestFirst(list)
+  return inOrder(list)
 }
 
 const nextId = (list: readonly Later[]) => list.reduce((max, item) => Math.max(max, item.id), 0) + 1
 
 export async function edit($: EngineInterface, change: (list: readonly Later[]) => Later[]): Promise<Later[]> {
-  const list = await update($, queue, list => soonestFirst(change(list)))
+  const list = await update($, queue, list => inOrder(change(list)))
   // The copy on disk only serves a restart: without it the messages still
   // go out while this session runs.
   try {
@@ -61,6 +72,14 @@ export async function edit($: EngineInterface, change: (list: readonly Later[]) 
     // kept for this run only
   }
   return list
+}
+
+// The messages waiting in a conversation that /clear has just ended, for the
+// one that takes its place.
+export async function moveQueue($: EngineInterface, waiting: readonly Later[], from: string) {
+  if (waiting.length === 0) return
+  await edit($, () => [...waiting])
+  await $.store.delete(from).catch(() => undefined)
 }
 
 export async function closePicker($: EngineInterface) {
@@ -97,8 +116,15 @@ export function nextCycle(list: readonly Later[]): number {
 
 export const ordinalReset = (cycle: number) => (cycle <= 1 ? 'после сброса' : `после ${cycle}-го сброса`)
 
+export const hasNext = (list: readonly Later[]) => list.some(item => item.isNext && !item.isHeld)
+
+// Claude has something to finish: a turn under way, or work of its own that
+// will bring it back.
+export const isAtWork = ({ state, freeAt = 0 }: Work, t: number) => state === 'busy' || (state === 'stopped' && t < freeAt)
+
 // The message a pick makes: its time, or its place in the chain of resets.
 function itemFor(list: readonly Later[], text: string, choice: Armed, t: number, readings: readonly Limit[]): Omit<Later, 'id'> | null {
+  if (choice.isNext) return { text, dueAt: PENDING, isNext: true }
   if (choice.isReset) {
     const tail = tailOf(list)
     if (tail !== undefined) return { text, dueAt: PENDING, isReset: true, waitsFor: tail.id }
@@ -127,9 +153,10 @@ export async function add($: EngineInterface, text: string, choice: Armed): Prom
 // When a message goes, as a person reads it: "через 2 ч" or "после 2-го сброса".
 export function whenOf(list: readonly Later[], item: Later, t: number): string {
   if (item.isHeld) return 'не отправлено вовремя'
+  if (item.isNext) return list.find(each => each.isNext && !each.isHeld)?.id === item.id ? 'когда закончит' : 'следом'
   if (item.waitsFor !== undefined) return ordinalReset(cycleOf(list, item))
   if (item.after !== undefined) return 'после следующего сброса'
-  return item.dueAt <= t ? 'отправляю' : `через ${formatLeft(item.dueAt - t)}`
+  return item.dueAt <= t ? 'отправляю' : formatIn(item.dueAt - t)
 }
 
 const totalOf = (count: number) => (count > 1 ? ` Всего отложено: ${count}.` : '')
@@ -137,11 +164,12 @@ const totalOf = (count: number) => (count > 1 ? ` Всего отложено: $
 // What a pick answers with: when it goes, and how many wait.
 export function addedText(list: readonly Later[], added: { item: Later; count: number }, t: number): string {
   const { item, count } = added
-  const when = item.dueAt === PENDING ? `уйдёт ${whenOf(list, item, t)}` : `отправлю через ${formatLeft(item.dueAt - t)}`
-  return `Отложено: ${when}.${totalOf(count)}`
+  const when = whenOf(list, item, t)
+  const goes = when === 'когда закончит' ? 'уйдёт, когда Claude закончит' : `${item.dueAt === PENDING ? 'уйдёт' : 'отправлю'} ${when}`
+  return `Отложено: ${goes}.${totalOf(count)}`
 }
 
-function omit(item: Later, key: 'waitsFor' | 'after'): Later {
+function omit(item: Later, key: 'waitsFor' | 'after' | 'isNext'): Later {
   const copy = { ...item }
   delete copy[key]
   return copy
@@ -183,12 +211,46 @@ export async function resolveChain($: EngineInterface, t: number) {
   )
 }
 
-let isSending = false
+async function isIdle($: EngineInterface): Promise<boolean> {
+  try {
+    const { state } = await $.session.info()
+    return state === undefined || state.status === 'idle'
+  } catch {
+    return true
+  }
+}
+
+// Nothing is under way and nothing waits its turn: a message meant for after
+// that can go at once.
+export async function isFree($: EngineInterface, t: number): Promise<boolean> {
+  if (isAtWork(await read($, work), t) || (await read($, resume)) !== null) return false
+  return !hasNext(await read($, queue))
+}
+
+// Claude is done: the first message waiting for that is due now, and the one
+// behind it waits for the turn this one starts. A continuation goes first.
+export async function nextDue($: EngineInterface, t: number) {
+  const list = await read($, queue)
+  const item = list.find(each => each.isNext && !each.isHeld)
+  if (item === undefined || list.some(each => !each.isHeld && each.dueAt <= t)) return
+  const last = await read($, work)
+  if (last.state !== 'stopped' || isAtWork(last, t) || t < last.at + GRACE_MS) return
+  if ((await read($, resume)) !== null || !(await isIdle($))) return
+  const taken: Work = { state: 'fresh', at: t }
+  await update($, work, () => taken)
+  await edit($, list => list.map(each => (each.id === item.id ? { ...omit(each, 'isNext'), dueAt: t } : each)))
+}
+
+// A message that could not go waits for the person's word.
+const heldOf = (item: Later): Later => ({ ...omit(omit(omit(item, 'waitsFor'), 'after'), 'isNext'), isHeld: true })
+
+// How many are on their way: the clock starts none beside another, a press may.
+let sendings = 0
 
 // Sends the soonest message whose time has come, one a call, so that each
 // is a turn of its own; `id` sends that one now, whatever its time.
 export async function sendDue($: EngineInterface, id?: number) {
-  if (isSending) return
+  if (id === undefined && sendings > 0) return
   const list = await read($, queue)
   const t = await $.clock.now()
   let item: Later | undefined
@@ -196,6 +258,11 @@ export async function sendDue($: EngineInterface, id?: number) {
   if (id === undefined) {
     item = list.find(each => !each.isHeld && each.dueAt <= t)
     if (item === undefined) return
+    if (await read($, isStopped)) {
+      const refused = item.id
+      await edit($, list => list.map(each => (each.id === refused ? heldOf(each) : each)))
+      return
+    }
     const spent = spentUntil(await read($, limits), t)
     if (spent !== null) {
       // Every message that would fall before the reset waits for it, in order.
@@ -208,16 +275,24 @@ export async function sendDue($: EngineInterface, id?: number) {
   }
   if (item === undefined) return
 
+  // Whoever takes it off the list sends it, so that it never goes twice.
   const sending = item
-  isSending = true
+  let isMine = false
+  sendings += 1
   try {
-    await edit($, list => afterSent(list, sending.id, t))
-    const sent = await $.prompt.submit({ text: sending.text, asUser: true })
+    await edit($, list => {
+      isMine = list.some(each => each.id === sending.id)
+      return afterSent(list, sending.id, t)
+    })
+    if (!isMine) return
+    const sent = await $.prompt.submit({ text: sending.text, asUser: true, ...(id === undefined ? {} : { consent: PRESSED }) })
     if (sent.drop !== undefined) throw new Error(sent.drop)
+    if (id === undefined) await noteSent($)
+    else await update($, isStopped, () => false)
   } catch (err) {
-    await edit($, list => [...list, { ...omit(omit(sending, 'waitsFor'), 'after'), isHeld: true }])
+    await edit($, list => [...list, heldOf(sending)])
     $.ui.toast(`Отложенное сообщение не ушло: ${err instanceof Error ? err.message : String(err)}`)
   } finally {
-    isSending = false
+    sendings -= 1
   }
 }
