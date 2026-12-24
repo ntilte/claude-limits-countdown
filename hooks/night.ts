@@ -5,7 +5,7 @@ import type { Away, ModeSettings, Night, Resume, Work } from '../types'
 import { isNews, nearLimits, nextReset, overCap, plain, spentUntil, warnedOf } from './limits'
 import { DAY_NOTE, NIGHT_NOTE, NO_MORE_ALONE, NUDGE, nearNote, questionsNote, tell } from './notes'
 import { mergeQuestions, questionsOf } from './questions'
-import { AFTER_RESET_MS, LATE_MS, MIN_MS, NO_SETTINGS, NO_STREAK, NO_WORK, PENDING, PRESSED, SETTLING_MS, sessionKey } from './state'
+import { AFTER_RESET_MS, claim, LATE_MS, MIN_MS, NO_SETTINGS, NO_STREAK, NO_WORK, PENDING, PRESSED, SETTLING_MS, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
 const queue = atom({ plugin: 'limits-countdown', key: 'queue' } as const, [])
@@ -69,8 +69,9 @@ function awayOf(value: unknown): Away | null {
 
 function resumeOf(value: unknown): Resume | null {
   if (typeof value !== 'object' || value === null) return null
-  const { at, why } = value as Resume
-  return typeof at === 'number' && (why === 'limit' || why === 'error' || why === 'quiet') ? { at, why } : null
+  const { at, why, madeAt } = value as Resume
+  if (typeof at !== 'number' || (why !== 'limit' && why !== 'error' && why !== 'quiet')) return null
+  return { at, why, ...(typeof madeAt === 'number' ? { madeAt } : {}) }
 }
 
 function nightOf(value: unknown): Night | null {
@@ -292,8 +293,10 @@ export async function turnEnded($: EngineInterface) {
 }
 
 // Claude is told when a limit has come a step nearer than it knows: once a
-// step, or it would repeat the warning to the person in every reply.
+// step, or it would repeat the warning to the person in every reply. Not before
+// the first reply: till then the numbers may be another account's.
 async function tellNear($: EngineInterface, t: number) {
+  if ((await $.session.usage()).rateLimits.length === 0) return
   const near = nearLimits(await read($, limits), t)
   if (!isNews(near, await read($, warned))) return
   await update($, warned, () => warnedOf(near))
@@ -355,7 +358,8 @@ async function waitAndGoOn($: EngineInterface, error: string, failedAt: number) 
 }
 
 async function goOnAt($: EngineInterface, at: number, why: Resume['why']) {
-  await update($, resume, () => ({ at, why }))
+  const madeAt = await $.clock.now()
+  await update($, resume, () => ({ at, why, madeAt }))
   await saveMode($)
 }
 
@@ -400,6 +404,8 @@ export async function resumeDue($: EngineInterface, isForced = false) {
     return null
   })
   if (!isMine) return
+  // Another window with the same chat open has gone on already.
+  if (waiting.madeAt !== undefined && !(await claim($, `${await sessionKey($, 'resume')}@${waiting.madeAt}`))) return
   await update($, streak, run => ({ ...run, resumedAt: t, tools: 0, idle: 0 }))
   await log($, n => ({ ...n, resumes: n.resumes + 1 }))
   try {

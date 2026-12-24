@@ -7,6 +7,20 @@ export type Reset = { at: number; kind: string }
 // A window's reset is read to within a few minutes from one reading to the next.
 const SAME_WINDOW_MS = 10 * 60_000
 
+const HOUR_MS = 60 * 60_000
+const SPANS = { five_hour: 5 * HOUR_MS, seven_day: 7 * 24 * HOUR_MS } as const
+
+// An account has one window of a kind at a time, the next beginning where the
+// last one ended: two that overlap are two accounts'. The engine tells a mod
+// nothing more of whose a reading is.
+export function isSameAccount(a: readonly Limit[], b: readonly Limit[]): boolean {
+  const resetOf = (list: readonly Limit[], kind: string) => Date.parse(list.find(limit => limit.kind === kind)?.resetsAt ?? '')
+  return !Object.entries(SPANS).some(([kind, span]) => {
+    const apart = Math.abs(resetOf(a, kind) - resetOf(b, kind))
+    return apart > SAME_WINDOW_MS && apart < span * 0.8
+  })
+}
+
 export const plain = (list: readonly SessionRateLimit[]): Limit[] =>
   list.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
 

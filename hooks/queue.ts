@@ -6,7 +6,7 @@ import { formatIn } from './format'
 import { nextReset, spentUntil } from './limits'
 import { noteSent } from './night'
 import { withPictures } from './pictures'
-import { AFTER_RESET_MS, NO_WORK, PENDING, PRESSED, sessionKey } from './state'
+import { AFTER_RESET_MS, claim, NO_WORK, PENDING, PRESSED, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
 const limitsAt = atom({ plugin: 'limits-countdown', key: 'limitsAt' } as const, 0)
@@ -29,7 +29,7 @@ export const inOrder = (list: readonly Later[]) => [...list].sort((a, b) => rank
 
 function itemOf(value: unknown, id: number): Later | null {
   if (typeof value !== 'object' || value === null) return null
-  const { text, dueAt, isHeld, isReset, waitsFor, after, isNext, pictures } = value as Later
+  const { text, dueAt, isHeld, isReset, waitsFor, after, isNext, pictures, madeAt } = value as Later
   if (typeof text !== 'string' || typeof dueAt !== 'number') return null
   return {
     id,
@@ -41,6 +41,7 @@ function itemOf(value: unknown, id: number): Later | null {
     ...(typeof after === 'number' ? { after } : {}),
     ...(isNext ? { isNext: true } : {}),
     ...(Array.isArray(pictures) ? { pictures: pictures.filter(path => typeof path === 'string') } : {}),
+    ...(typeof madeAt === 'number' ? { madeAt } : {}),
   }
 }
 
@@ -145,7 +146,7 @@ export async function add($: EngineInterface, text: string, choice: Armed, pictu
   const list = await edit($, list => {
     const shape = itemFor(list, text, choice, t, readings)
     if (shape === null) return [...list]
-    made.item = { id: nextId(list), ...shape, ...(pictures.length > 0 ? { pictures } : {}) }
+    made.item = { id: nextId(list), ...shape, ...(pictures.length > 0 ? { pictures } : {}), madeAt: t }
     return [...list, made.item]
   })
   await closePicker($)
@@ -191,6 +192,22 @@ export function without(list: readonly Later[], id: number): Later[] {
       if (gone.after !== undefined) return { ...heir, after: gone.after }
       return { ...heir, dueAt: gone.dueAt }
     })
+}
+
+// One put off before 0.12.2 has no name to claim it by.
+async function claimed($: EngineInterface, { id, madeAt }: Later): Promise<boolean> {
+  return madeAt === undefined || (await claim($, `${id}@${madeAt}`))
+}
+
+// Called off by the person, one or all: another window with the same chat open
+// is not to send it either.
+export async function callOff($: EngineInterface, id?: number) {
+  let gone: Later[] = []
+  await edit($, list => {
+    gone = list.filter(each => id === undefined || each.id === id)
+    return id === undefined ? [] : without(list, id)
+  })
+  for (const item of gone) await claimed($, item)
 }
 
 // A message went at `t`: the one waiting for it now waits for the reset after `t`.
@@ -298,12 +315,17 @@ export async function sendDue($: EngineInterface, id?: number) {
       return afterSent(list, sending.id, t)
     })
     if (!isMine) return
+    if (!(await claimed($, sending))) {
+      if (id !== undefined) $.ui.toast('Это сообщение уже отправлено или отменено в другом окне.')
+      return
+    }
     const sent = await $.prompt.submit({ text: await withPictures($, sending.text, sending.pictures), asUser: true, ...(id === undefined ? {} : { consent: PRESSED }) })
     if (sent.drop !== undefined) throw new Error(sent.drop)
     if (id === undefined) await noteSent($)
     else await update($, isStopped, () => false)
   } catch (err) {
-    await edit($, list => [...list, heldOf(sending)])
+    // Under a new name: the old one is spent.
+    await edit($, list => [...list, { ...heldOf(sending), madeAt: t }])
     $.ui.toast(`Отложенное сообщение не ушло: ${err instanceof Error ? err.message : String(err)}`)
   } finally {
     sendings -= 1

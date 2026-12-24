@@ -1,8 +1,9 @@
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 export type Context = { tokens?: number; window: number; percent?: number }
 // One reading of the account's limits and when it was taken: every session
-// shares the newest through the store.
-export type Reading = { at: number; limits: Limit[] }
+// shares the newest through the store. `others`: the newest of the other
+// accounts used on this computer.
+export type Reading = { at: number; limits: Limit[]; others?: Reading[] }
 // A message held back: sent as the person's own once `dueAt` has come.
 // `isHeld` marks one whose time passed while the session was not running,
 // or that failed to go: it waits for the person's word instead of going out
@@ -13,7 +14,8 @@ export type Reading = { at: number; limits: Limit[] }
 // the far future until the reset is known.
 // `isNext` marks one sent once Claude is done with what it is doing, several
 // of them one after another; `dueAt` stays at the far future until then too.
-// `pictures`: files of the pictures sent with it.
+// `pictures`: files of the pictures sent with it. `madeAt`: when it was put
+// off, which with the `id` tells it from every other message of every chat.
 export type Later = {
   id: number
   text: string
@@ -24,6 +26,7 @@ export type Later = {
   after?: number
   isNext?: boolean
   pictures?: string[]
+  madeAt?: number
 }
 // The wait picked before the message was written: the next prompt the person
 // sends is held for `ms`, until `at`, for the next reset in the chain, or
@@ -45,8 +48,9 @@ export type Work = { state: 'fresh' | 'busy' | 'stopped' | 'failed'; at: number;
 // window that resets at `resetsAt`.
 export type Warned = { [kind: string]: { level: number; resetsAt: number } }
 // A continuation waiting for its time: after a limit's reset, a pause after an
-// API error, or an hour of nothing but a shell still running.
-export type Resume = { at: number; why: 'limit' | 'error' | 'quiet' }
+// API error, or an hour of nothing but a shell still running. `madeAt`: when it
+// was set, which tells it from the others of its chat.
+export type Resume = { at: number; why: 'limit' | 'error' | 'quiet'; madeAt?: number }
 // What went on by itself since the person last looked. `isSeen` once they
 // wrote with it on the screen: their next message clears it.
 export type Night = {

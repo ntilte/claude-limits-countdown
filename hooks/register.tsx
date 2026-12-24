@@ -17,7 +17,7 @@ import {
   splitDelay,
   titleOf,
 } from './format'
-import { hasNewWindow, nextReset, plain } from './limits'
+import { hasNewWindow, isSameAccount, nextReset, plain } from './limits'
 import {
   CAPS,
   cancelResume,
@@ -49,6 +49,7 @@ import { keepPictures } from './pictures'
 import {
   add,
   addedText,
+  callOff,
   closePicker,
   edit,
   GRACE_MS,
@@ -65,7 +66,6 @@ import {
   resolveChain,
   sendDue,
   whenOf,
-  without,
 } from './queue'
 import { LATE_MS, MIN_MS, NO_SETTINGS, NO_WORK, SETTLING_MS, sessionKey } from './state'
 
@@ -93,6 +93,9 @@ const isShowingQuestions = atom({ plugin: 'limits-countdown', key: 'isShowingQue
 
 const STORED = 'reading'
 const STORED_BEFORE = 'limits' // 0.5.0 kept the bare list, with no time
+// The readings of other accounts kept beside it, and for how long.
+const OTHERS_KEPT = 3
+const OTHERS_KEPT_MS = 7 * 24 * 60 * MIN_MS
 const TICK_MS = 15_000
 // How long a picture left in the prompt box still belongs to the message taken.
 const FOLLOWS_MS = 2 * MIN_MS
@@ -116,29 +119,39 @@ const plainContext = ({ tokens, window, percent }: SessionContextUsage): Context
 const sameContext = (a: Context | null, b: Context | null) =>
   a?.tokens === b?.tokens && a?.window === b?.window && a?.percent === b?.percent
 
-function readingOf(value: unknown): Reading | null {
-  if (Array.isArray(value)) return { at: 0, limits: value as Limit[] }
-  if (typeof value === 'object' && value !== null && Array.isArray((value as Reading).limits)) {
-    return value as Reading
-  }
-  return null
+// The newest reading first, then the other accounts'.
+function readingsOf(value: unknown): Reading[] {
+  if (Array.isArray(value)) return [{ at: 0, limits: value as Limit[] }]
+  if (typeof value !== 'object' || value === null) return []
+  const { at, limits, others } = value as Reading
+  if (!Array.isArray(limits)) return []
+  return [{ at, limits }, ...(Array.isArray(others) ? others.flatMap(readingsOf) : [])]
 }
 
-// The limits are the account's, so the newest reading any session took is
-// everyone's: a session that sits idle still follows the one at work.
-async function shared($: EngineInterface): Promise<Reading | null> {
+async function stored($: EngineInterface): Promise<Reading[]> {
   try {
-    return readingOf(await $.store.get(STORED)) ?? readingOf(await $.store.get(STORED_BEFORE))
+    const list = readingsOf(await $.store.get(STORED))
+    return list.length > 0 ? list : readingsOf(await $.store.get(STORED_BEFORE))
   } catch {
-    return null // a store that cannot be read is no reason to draw nothing
+    return [] // a store that cannot be read is no reason to draw nothing
   }
 }
+
+// The limits are the account's, so the newest reading any session of it took is
+// everyone's: a session that sits idle still follows the one at work. One that
+// has had no reply yet does not know its account and takes the newest of all.
+const newestFor = (own: readonly Limit[], list: readonly Reading[]): Reading | null =>
+  list.find(({ limits }) => isSameAccount(limits, own)) ?? null
 
 // A reading of this session's own: news to the others unless they know better.
 async function share($: EngineInterface, reading: Reading) {
   await adopt($, reading)
-  const kept = await shared($)
-  if (kept === null || kept.at <= reading.at) await $.store.set(STORED, reading).catch(() => undefined)
+  const list = await stored($)
+  if ((newestFor(reading.limits, list)?.at ?? 0) > reading.at) return
+  const others = list
+    .filter(({ at, limits }) => reading.at - at < OTHERS_KEPT_MS && !isSameAccount(limits, reading.limits))
+    .slice(0, OTHERS_KEPT)
+  await $.store.set(STORED, others.length > 0 ? { ...reading, others } : reading).catch(() => undefined)
 }
 
 async function adopt($: EngineInterface, reading: Reading) {
@@ -151,8 +164,8 @@ async function adopt($: EngineInterface, reading: Reading) {
 // and still right.
 async function begin($: EngineInterface, t: number) {
   const usage = await $.session.usage()
-  const kept = await shared($)
-  const start = usage.rateLimits.length > 0 ? { at: 0, limits: plain(usage.rateLimits) } : kept
+  const own = plain(usage.rateLimits)
+  const start = own.length > 0 ? { at: 0, limits: own } : newestFor(own, await stored($))
   if (start !== null) await adopt($, start)
   await update($, now, () => t)
   await update($, context, () => plainContext(usage.context))
@@ -233,13 +246,15 @@ async function tick($: EngineInterface) {
   const t = await $.clock.now()
   await update($, now, () => t)
 
-  const newest = await shared($)
+  const usage = await $.session.usage()
+  const own = plain(usage.rateLimits)
+  // Another account's, taken up while this session did not know its own.
+  if (!isSameAccount(own, await read($, limits))) await adopt($, { at: 0, limits: own })
+  const newest = newestFor(own, await stored($))
   if (newest !== null && newest.at > (await read($, limitsAt))) await adopt($, newest)
 
   // /clear and a compaction change the fill with no measurement of their own.
-  const usage = await $.session.usage()
   await showContext($, plainContext(usage.context))
-  const own = plain(usage.rateLimits)
   if (hasNewWindow(own, await read($, limits))) await share($, { at: t, limits: own })
 
   await resolveChain($, t)
@@ -445,7 +460,7 @@ export const register: Register = on => {
       }
     }
     if (/^(отмена|cancel|off|стоп)$/i.test(args)) {
-      await edit($, () => [])
+      await callOff($)
       await closePicker($)
       return {
         text: list.length > 0 ? `Отложенные сообщения отменены: ${list.length}.` : 'Отложенная отправка отменена.',
@@ -644,7 +659,7 @@ export const register: Register = on => {
             key={`later-cancel-${item.id}`}
             label="Отменить"
             dimColor
-            onPress={() => void edit($, list => without(list, item.id))}
+            onPress={() => void callOff($, item.id)}
           />
         </Box>
       )

@@ -1,9 +1,10 @@
 import { describe, expect } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+import type { On, SessionRateLimit } from 'claude-code'
 
 import type { Reading } from '../types'
 import { formatIn, formatLeft, formatTokens } from '../hooks/format'
-import { BAND, composer, FILLED, LIMITS, MIN, NOW, START, test, TICK, world } from './world'
+import { BAND, composer, FILLED, LIMITS, MIN, NOW, say, START, test, TICK, world } from './world'
 
 const SUMMARY = [{ role: 'user' as const, text: 'Сводка разговора', toolUses: [] }]
 const SURFACES = ['terminal'] as const
@@ -163,6 +164,69 @@ describe('sessions side by side', () => {
 
     expect(store.reading).toEqual(NEWER)
     expect((await ui.find({ type: 'Text', text: /^Сессия/ }))?.text).toBe('Сессия: 40%, сброс через 2 ч 53 мин')
+  })
+})
+
+describe('two accounts on one computer', () => {
+  const WORK: Reading = {
+    at: NOW + MIN,
+    limits: [
+      { kind: 'five_hour', percentUsed: 97, resetsAt: '2026-10-16T18:30:00Z' },
+      { kind: 'seven_day', percentUsed: 100, resetsAt: '2026-10-21T09:00:00Z' },
+    ],
+  }
+  const linesOf = async ($: Engine) => {
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    return (await ui.findAll({ type: 'Text', text: LIMIT_TEXT })).map(t => t.text)
+  }
+
+  test('one account’s reading is no news to a session of the other', async ($, on) => {
+    const { clock, store } = world(on, LIMITS)
+    await $.session.start(START)
+    store.reading = WORK
+    await clock.advance(TICK)
+    expect(await linesOf($)).toEqual(['Сессия: 8%, сброс через 2 ч 53 мин', 'Неделя: 5%, сброс через 3 д 5 ч'])
+
+    // A newer one of its own account waits behind the other's.
+    store.reading = { ...WORK, others: [{ at: NOW + MIN, limits: LIMITS.map(limit => ({ ...limit, percentUsed: 30 })) }] }
+    await clock.advance(TICK)
+    expect(await linesOf($)).toEqual(['Сессия: 30%, сброс через 2 ч 53 мин', 'Неделя: 30%, сброс через 3 д 5 ч'])
+  })
+
+  test('each keeps its own reading in the store', async ($, on) => {
+    const { store } = world(on, LIMITS, { reading: { ...WORK, at: NOW - MIN } })
+    await $.session.start(START)
+    await $.session.measure({ context: { window: 200_000 }, rateLimits: LIMITS, changed: ['rateLimits'] })
+    expect(store.reading).toEqual({ at: NOW, limits: LIMITS, others: [{ at: NOW - MIN, limits: WORK.limits }] })
+  })
+
+  test('a session that began with the other account’s reading drops it once it knows its own', async ($, on) => {
+    const { clock, usage } = world(on, [], { reading: { ...WORK, at: NOW } })
+    await $.session.start(START)
+    expect(await linesOf($)).toEqual(['Сессия: 97%, сброс через 1 ч 24 мин', 'Неделя: 100%, сброс через 4 д 15 ч'])
+    usage.rateLimits = LIMITS
+    await clock.advance(TICK)
+    expect(await linesOf($)).toEqual(['Сессия: 8%, сброс через 2 ч 53 мин', 'Неделя: 5%, сброс через 3 д 5 ч'])
+  })
+
+  test('Claude is not told of a limit that may be the other account’s', async ($, on) => {
+    const { usage, told } = world(on, [], { reading: { ...WORK, at: NOW } })
+    composer(on)
+    await $.session.start(START)
+    await say($, 'Привет')
+    expect(told()).toEqual([])
+
+    usage.rateLimits = WORK.limits as SessionRateLimit[]
+    await say($, 'Ещё')
+    expect(told()).toEqual([expect.stringMatching(/на исходе/)])
+  })
+
+  test('the next window of the same account is no other account', async ($, on) => {
+    const { clock, store } = world(on, LIMITS)
+    await $.session.start(START)
+    store.reading = { at: NOW + MIN, limits: [{ kind: 'five_hour', percentUsed: 1, resetsAt: '2026-10-17T00:50:00Z' }, LIMITS[0]] }
+    await clock.advance(TICK)
+    expect((await linesOf($))[0]).toBe('Сессия: 1%, сброс через 7 ч 43 мин')
   })
 })
 

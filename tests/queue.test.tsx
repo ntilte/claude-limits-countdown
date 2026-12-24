@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
 
 import { parseDelay, preview } from '../hooks/format'
-import { ASLEEP, BAND, composer, FILLED, finish, LATER_TEXT, LIMITS, MIN, modes, NOW, say, SPENT_SESSION, START, test, TICK, turn, TYPED, world } from './world'
+import { ASLEEP, BAND, composer, FILLED, finish, LATER_TEXT, LIMITS, LOCKED, MIN, modes, NOW, say, SPENT_SESSION, START, test, TICK, turn, TYPED, world } from './world'
 
 describe('parseDelay', () => {
   test('minutes, hours and both, in Russian or Latin letters', async () => {
@@ -43,7 +43,7 @@ describe('send later', () => {
 
     expect(box.text).toBe('')
     expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Продолжай работу»')
-    expect(store['later:one']).toEqual([{ id: 1, text: 'Продолжай работу', dueAt: NOW + 30 * MIN }])
+    expect(store['later:one']).toEqual([{ id: 1, text: 'Продолжай работу', dueAt: NOW + 30 * MIN, madeAt: NOW }])
 
     await skip(29 * MIN)
     expect(sent).toEqual([])
@@ -187,7 +187,7 @@ describe('after the reset', () => {
     await ui.press({ key: 'later-reset' })
 
     expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 3 д 5 ч: «Дальше»')
-    expect(store['later:one']).toEqual([{ id: 1, text: 'Дальше', dueAt: Date.parse('2026-10-19T23:01:00Z'), isReset: true }])
+    expect(store['later:one']).toEqual([{ id: 1, text: 'Дальше', dueAt: Date.parse('2026-10-19T23:01:00Z'), isReset: true, madeAt: NOW }])
 
     // The session window resets with the week still spent: nothing goes.
     await skip(3 * 60 * MIN)
@@ -247,8 +247,8 @@ describe('several messages', () => {
 
     expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 5 ч 5 мин: «Первое»', 'Отправлю через 10 ч 10 мин: «Второе»'])
     expect(store['later:one']).toEqual([
-      { id: 1, text: 'Первое', dueAt: NOW + 305 * MIN },
-      { id: 2, text: 'Второе', dueAt: NOW + 610 * MIN },
+      { id: 1, text: 'Первое', dueAt: NOW + 305 * MIN, madeAt: NOW },
+      { id: 2, text: 'Второе', dueAt: NOW + 610 * MIN, madeAt: NOW },
     ])
   })
 
@@ -906,5 +906,96 @@ describe('after Stop', () => {
     expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
     await skip(61 * MIN)
     expect(sent).toEqual(['Сделай иначе', 'Собери обложку'])
+  })
+})
+
+// Both windows read one queue from the store; the other one is played by what
+// it leaves there.
+describe('the same chat open in two windows', () => {
+  const WAITING = { 'later:one': [{ id: 1, text: 'Собери отчёт', dueAt: NOW + 30 * MIN, madeAt: NOW - MIN }] }
+
+  test('what the other window has sent does not go again', async ($, on) => {
+    const { skip, store } = world(on, LIMITS, WAITING)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: LATER_TEXT })).toBeDefined()
+
+    store.claims = [`1@${NOW - MIN}`]
+    await skip(31 * MIN)
+    expect(sent).toEqual([])
+    expect(await ui.find({ type: 'Text', text: LATER_TEXT })).toBeUndefined()
+  })
+
+  test('nor by «Сейчас», which says why', async ($, on) => {
+    const { toasts } = world(on, LIMITS, { ...WAITING, claims: [`1@${NOW - MIN}`] })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later-now-1' })
+    expect(sent).toEqual([])
+    expect(toasts).toEqual(['Это сообщение уже отправлено или отменено в другом окне.'])
+  })
+
+  test('sent or called off here, it is written down for the other one', async ($, on) => {
+    const { skip, store } = world(on, LIMITS, {
+      'later:one': [...WAITING['later:one'], { id: 2, text: 'Лишнее', dueAt: NOW + 60 * MIN, madeAt: NOW }],
+    })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'later-cancel-2' })
+    await skip(31 * MIN)
+    expect(sent).toEqual(['Собери отчёт'])
+    expect(store.claims).toEqual([`2@${NOW}`, `1@${NOW - MIN}`])
+  })
+
+  test('one that failed to go can still be sent by a press', async ($, on) => {
+    const { skip } = world(on, LIMITS, WAITING)
+    let isRefused = true
+    const sent: string[] = []
+    on('prompt.submit', ($, e) => {
+      if (isRefused) return { drop: 'не сейчас' }
+      sent.push(e.text)
+      return { text: e.text }
+    })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await skip(31 * MIN)
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Не отправлено вовремя: «Собери отчёт»')
+
+    isRefused = false
+    await ui.press({ key: 'later-now-1' })
+    expect(sent).toEqual(['Собери отчёт'])
+  })
+
+  test('a store out of reach stops no message', async ($, on) => {
+    const { skip } = world(on, LIMITS, { ...WAITING, claims: LOCKED })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await skip(31 * MIN)
+    expect(sent).toEqual(['Собери отчёт'])
+  })
+
+  test('the work goes on after a limit in one of them only', async ($, on) => {
+    const resume = { at: NOW + 10 * MIN, why: 'limit', madeAt: NOW - MIN }
+    const { skip, store } = world(on, LIMITS, { 'mode:one': { ...modes({ away: ASLEEP })['mode:one'], resume } })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    store.claims = [`resume:one@${NOW - MIN}`]
+    await skip(11 * MIN)
+    expect(sent).toEqual([])
+  })
+
+  test('here, when the other one has not', async ($, on) => {
+    const resume = { at: NOW + 10 * MIN, why: 'limit', madeAt: NOW - MIN }
+    const { skip, store } = world(on, LIMITS, { 'mode:one': { ...modes({ away: ASLEEP })['mode:one'], resume } })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await skip(11 * MIN)
+    expect(sent).toEqual(['Лимит сбросился. Продолжай с того места, где остановился.'])
+    expect(store.claims).toEqual([`resume:one@${NOW - MIN}`])
   })
 })

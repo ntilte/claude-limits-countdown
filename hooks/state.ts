@@ -24,6 +24,28 @@ export const SETTLING_MS = 60 * MIN_MS
 // Stop, when it takes nothing that a mod sends by itself.
 export const PRESSED = 'Нажал «Сейчас»'
 
+const CLAIMS = 'claims'
+// How many of them are remembered: the other window looks within seconds.
+const CLAIMS_KEPT = 200
+
+// The same chat may be open in two windows, each with the queue it read from
+// disk. Whoever writes a message's name down first has it, and the other lets it
+// go unsent. With the store out of reach it goes: twice is better than never.
+export async function claim($: EngineInterface, name: string): Promise<boolean> {
+  try {
+    for (let tries = 0; tries < 5; tries += 1) {
+      const { value, version } = await $.store.get(CLAIMS, { isVersioned: true })
+      const names: unknown[] = Array.isArray(value) ? value : []
+      if (names.includes(name)) return false
+      const { isSet } = await $.store.set(CLAIMS, [...names, name].slice(-CLAIMS_KEPT), { ifVersion: version })
+      if (isSet) return true
+    }
+  } catch {
+    // no store, no other window to ask
+  }
+  return true
+}
+
 // A key of this session's own in the store, kept across a restart of the app.
 export async function sessionKey($: EngineInterface, name: string): Promise<string> {
   return `${name}:${await $.session.id()}`

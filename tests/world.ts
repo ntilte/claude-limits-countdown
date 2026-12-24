@@ -41,6 +41,9 @@ export const LATER_TEXT = /^(Отправлю|Не отправлено|Напи
 // A command typed by the person, as the engine stamps it.
 export const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
 
+// What a key of the store holds when it cannot be read.
+export const LOCKED = 'locked'
+
 // The world beneath the mod: a clock, the store file every session reads (a
 // test writes it as another session would), the account's usage, what the
 // session is doing, and the rows only Claude reads.
@@ -64,11 +67,16 @@ export function world(
     await clock.advance(TICK)
   }
   const store: Record<string, unknown> = { ...stored }
-  on('store.get', ($, e) => ({ value: store[e.key] }))
+  // As the engine keeps it: a version for each key, for a write under a condition.
+  const versionOf = (key: string) => (store[key] === undefined ? 0 : JSON.stringify(store[key]).length)
+  on('store.get', ($, e) =>
+    store[e.key] === LOCKED ? { deny: LOCKED } : { value: store[e.key], ...(e.isVersioned ? { version: versionOf(e.key) } : {}) },
+  )
   on('store.keys', () => ({ value: Object.keys(store) }))
   on('store.set', ($, e) => {
+    if (e.ifVersion !== undefined && e.ifVersion !== versionOf(e.key)) return { value: { isSet: false, version: versionOf(e.key) } }
     store[e.key] = e.value
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: versionOf(e.key) } }
   })
   on('store.delete', ($, e) => {
     delete store[e.key]
