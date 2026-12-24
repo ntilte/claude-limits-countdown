@@ -59,17 +59,18 @@ export function barOf(percent: number, color: string, width: number): string {
   )
 }
 
-export const CHART = { width: 64, height: 40, most: 7 } as const
+const COLUMN = { width: 6, gap: 2, height: 22 } as const
 
-// The sizes a limit came out at, the latest last and in colour.
-export function columnsOf(sizes: readonly number[], color: string): string {
-  const { width, height, most } = CHART
-  const tallest = Math.max(...sizes)
-  const step = width / most
-  const columns = sizes.slice(-most).map((size, i, shown) => {
-    const tall = Math.max(3, Math.round((size / tallest) * height))
-    const look = i === shown.length - 1 ? `fill="${HEX[color] ?? '#888888'}"` : 'fill="#888888" fill-opacity="0.45"'
-    return `<rect x="${(i * step).toFixed(1)}" y="${height - tall}" width="${(step - 2).toFixed(1)}" height="${tall}" rx="2" ${look}/>`
+// Amounts side by side, the latest last and in colour.
+export function columnsOf(amounts: readonly number[], color: string): { source: string; width: number; height: number } {
+  const { width: wide, gap, height } = COLUMN
+  const width = amounts.length * (wide + gap) - gap
+  const tallest = Math.max(...amounts)
+  const columns = amounts.map((amount, i) => {
+    const tall = Math.max(3, Math.round((amount / tallest) * height))
+    const look = i === amounts.length - 1 ? `fill="${HEX[color] ?? '#888888'}"` : 'fill="#888888" fill-opacity="0.45"'
+    return `<rect x="${i * (wide + gap)}" y="${height - tall}" width="${wide}" height="${tall}" rx="1.5" ${look}/>`
   })
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${columns.join('')}</svg>`
+  const source = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${columns.join('')}</svg>`
+  return { source, width, height }
 }

@@ -117,6 +117,8 @@ declare module 'claude-code' {
       settings: ModeSettings
       isSetting: boolean
       away: Away | null
+      // Claude's last word from the mod was that the person sleeps.
+      knowsNight: boolean
       work: Work
       warned: Warned
       resume: Resume | null

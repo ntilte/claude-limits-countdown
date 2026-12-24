@@ -118,16 +118,40 @@ describe('the spending on the screen', () => {
     expect(await lines()).toContain('Похоже, лимит изменился: сессия в 1,9 раза больше обычного')
     await ui.press({ key: 'spent-toggle' })
     expect(await lines()).toEqual(expect.arrayContaining([
-      'лимит в 1,9 раза больше обычного',
-      'ушло ≈ 18\u00a0млн токенов, осталось 42\u00a0млн',
-      'весь ≈ 60 $, обычно 31 $',
+      '≈\u00a018\u00a0млн',
+      'осталось 42\u00a0млн',
+      'лимит ×1,9',
+      'Весь лимит ≈ 60 $ по ценам API',
+      'Обычно ≈ 31 $',
+      '97% токенов — дешёвое повторное чтение',
     ]))
-    expect((await ui.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toContain('Весь лимит по порядку: 34, 29, 31, 60 $')
+    expect((await ui.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toContain('Весь лимит по порядку: 34 $, 29 $, 31 $, 60 $')
     await ui.press({ key: 'spent-seen' })
     expect((await lines()).some(line => line.startsWith('Похоже'))).toBe(false)
     expect((store.spent as Spent[])[0]).toMatchObject({ told: 'more' })
     await ui.press({ key: 'spent-toggle' })
-    expect((await lines()).some(line => line.startsWith('ушло'))).toBe(false)
+    expect((await lines()).some(line => line.startsWith('осталось'))).toBe(false)
+  })
+
+  test('till there is something to compare with it draws no columns and says when it will', async ($, on) => {
+    world(on, at(40, 30) as SessionRateLimit[], {
+      spent: [present(60, 40), past(1, 11, { from: 80 }), past(2, 31), present(500, 30, { kind: 'seven_day', resetsAt: WEEK_RESET })],
+    })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'spent-toggle' })
+    const lines = (await ui.findAll({ type: 'Text' })).map(({ text }) => text)
+    // The window counted from 80% on missed too much to be compared with.
+    expect(lines).toEqual(expect.arrayContaining(['Сравню с прошлыми через 2 окна', 'Сравню с прошлой, когда эта закончится']))
+    expect((await ui.findAll({ type: 'Svg' })).some(svg => /^Весь лимит/.test(String(svg.props.alt)))).toBe(false)
+  })
+
+  test('the terminal says it in a line for each limit', async ($, on) => {
+    world(on, at(40) as SessionRateLimit[], { spent: [present(33, 40), ...USUAL] })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'spent-toggle' })
+    expect(await ui.find({ type: 'Text', text: 'Токены за сессию: ≈\u00a013\u00a0млн, осталось 20\u00a0млн, обычно ≈ 31 $' })).toBeDefined()
   })
 
   test('with nothing counted yet it says so', async ($, on) => {

@@ -21,6 +21,8 @@ const NEEDED = { five_hour: 3, seven_day: 1 } as const
 // Percent are whole, so a size is worth reading only over a good many of them.
 const ENOUGH = { five_hour: 20, seven_day: 10 } as const
 const ENOUGH_TO_SHOW = 3
+// Counting begun later in a window than this missed the chats already at work.
+const LATE_START = 50
 // One and the same limit is seen to come out a fifth more or less from window to
 // window, and now and then by two fifths: only what is past that is news.
 const GREW = 1.5
@@ -73,7 +75,9 @@ const pointsOf = (window: Spent) => window.to - window.from
 // read again from the cache costs a tenth of a new one or less, and the limits
 // count them much the same way.
 export const sizeOf = (window: Spent): number | null =>
-  pointsOf(window) >= ENOUGH[window.kind as 'five_hour'] && window.usd > 0 ? (window.usd / pointsOf(window)) * 100 : null
+  pointsOf(window) >= ENOUGH[window.kind as 'five_hour'] && window.from <= LATE_START && window.usd > 0
+    ? (window.usd / pointsOf(window)) * 100
+    : null
 
 // The windows of the same limit before this one, the latest first.
 const before = (list: readonly Spent[], window: Spent): Spent[] =>
@@ -81,6 +85,10 @@ const before = (list: readonly Spent[], window: Spent): Spent[] =>
 
 export const sizesBefore = (list: readonly Spent[], window: Spent): number[] =>
   before(list, window).flatMap(each => sizeOf(each) ?? []).slice(0, COMPARED)
+
+// How many more windows it takes to know the usual size.
+export const windowsToCompare = (list: readonly Spent[], window: Spent): number =>
+  Math.max(0, NEEDED[window.kind as 'five_hour'] - sizesBefore(list, window).length)
 
 export function usualOf(list: readonly Spent[], window: Spent): number | null {
   const sizes = sizesBefore(list, window).sort((a, b) => a - b)

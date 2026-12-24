@@ -1,8 +1,10 @@
 {
   "name": "limits-countdown",
-  "version": "0.14.0",
-  "description": "Строка над полем ввода: сколько осталось до сброса лимитов сессии и недели, расход токенов и размер лимита, заполнение контекста, кнопка сжатия, отложенная отправка сообщений и кнопка ☾ «Я спать», после которой Claude работает до утра сам.",
-  "author": { "name": "ntilte" },
+  "version": "0.15.0",
+  "description": "Claude limits above the prompt, messages sent later and a night mode. Лимиты Claude над полем ввода, отложенные сообщения и ночной режим.",
+  "author": {
+    "name": "ntilte"
+  },
   "repository": "https://github.com/ntilte/claude-limits-countdown",
   "types": "./types/index.d.ts"
 }

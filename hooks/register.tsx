@@ -3,10 +3,10 @@ import type { EngineInterface, Register, RenderElement, SessionContextUsage } fr
 
 import type { Armed, Context, Later, Limit, Reading } from '../types'
 import {
+  capitalized,
   contextMeter,
   describeContext,
   describeLimits,
-  formatMany,
   formatRatio,
   formatIn,
   formatLeft,
@@ -17,7 +17,7 @@ import {
   splitDelay,
   titleOf,
 } from './format'
-import { barOf, CHART, columnsOf, tileOf } from './icons'
+import { barOf, tileOf } from './icons'
 import type { Icon } from './icons'
 import { hasNewWindow, isSameAccount, nextReset, plain } from './limits'
 import {
@@ -38,6 +38,7 @@ import {
   restoreMode,
   resumeDue,
   setSettings,
+  tellMode,
   turnBegan,
   turnEnded,
   turnFailed,
@@ -72,19 +73,15 @@ import {
 import {
   forgetCost,
   isUntold,
-  isUsual,
   noteCost,
   noteSeen,
   noteTokens,
   ratioOf,
   saveSpent,
-  sizeOf,
-  sizesBefore,
   startCost,
-  tokensOf,
-  usualOf,
   windowOf,
 } from './spend'
+import { chartOf, LIMIT_NAME, NOTHING_YET, spentCards, spentLine } from './spent-panel'
 import { LATE_MS, MIN_MS, NO_SETTINGS, NO_WORK, SETTLING_MS, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
@@ -289,6 +286,7 @@ async function tick($: EngineInterface) {
 // things go side by side, what the buttons take, and what a gauge wants beside
 // them and needs at the least.
 const NARROW = 50
+const NARROWEST = 38
 const WIDE = 72
 const TILES = 30
 const METER = 13
@@ -299,16 +297,13 @@ const CELL_PX = 8.9
 // The app heads every message a mod keeps back with a red "Prompt blocked by a
 // hook", and the words under it are all the mod has a say in.
 const ALL_IS_WELL = 'Всё в порядке, так и должно быть.'
-const LIMIT_NAME: Record<string, string | undefined> = { five_hour: 'сессия', seven_day: 'неделя' }
-const dollars = (usd: number) => (usd < 10 ? usd.toFixed(1).replace('.', ',') : String(Math.round(usd)))
-const unbroken = (text: string) => text.replace(/ /g, '\u00a0')
-const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const t = await $.clock.now()
     await begin($, t)
     await startCost($)
+    await saveSpent($, [], t) // what the store knows is on the screen at once
 
     $.clock.every(TICK_MS, () => void tick($))
     await restoreQueue($, t)
@@ -445,7 +440,10 @@ export const register: Register = on => {
 
   // What Claude is doing, for the messages that wait until it is done.
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await turnBegan($)
+    if (e.agentId === undefined) {
+      await turnBegan($)
+      await tellMode($)
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -490,7 +488,9 @@ export const register: Register = on => {
 
   // Tool calls tell an agent at work from one that only talks.
   on('tool.call', async ($, e, next) => {
-    if (e.tool !== 'AskUserQuestion') await countTool($, e.agentId === undefined)
+    const isMain = e.agentId === undefined
+    if (e.tool !== 'AskUserQuestion') await countTool($, isMain)
+    if (isMain) await tellMode($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -806,87 +806,54 @@ export const register: Register = on => {
       )
     const isSpentShown = await read($, isShowingSpent)
     const hasLimits = list.some(({ kind }) => LIMIT_NAME[kind] !== undefined)
-    const spentLines = windows.flatMap(window => {
-      const tokens = tokensOf(window)
-      const name = capitalized(LIMIT_NAME[window.kind] ?? '')
-      return tokens === null ? [] : [`${name}: потрачено примерно ${formatMany(tokens.gone)} токенов, осталось ${formatMany(tokens.left)}`]
-    })
-    const sizeLines = windows.flatMap(window => {
-      const size = sizeOf(window)
-      const usual = usualOf(account, window)
-      const ratio = ratioOf(account, window)
-      const name = `Лимит ${window.kind === 'five_hour' ? 'сессии' : 'недели'}`
-      if (size === null) return []
-      const past = sizesBefore(account, window).slice(0, 6).reverse().map(dollars)
-      const row = past.length === 0 ? '' : `; прошлые: ${past.join(', ')} $`
-      const verdict = ratio === null || usual === null ? 'сравню, когда накоплю прошлые' : isUsual(ratio) ? 'как обычно' : formatRatio(ratio)
-      return [`${name}: ${verdict} (сейчас весь ≈ ${dollars(size)} $${row})`]
-    })
-    const reread = Math.round((1 - (windows.flatMap(window => tokensOf(window)?.fresh ?? [])[0] ?? 1)) * 100)
-    // The same as pictures: a limit's past sizes as columns, the present one last.
-    const isAbreast = columns >= WIDE && windows.length > 1
-    const cards = windows.flatMap(window => {
-      const tokens = tokensOf(window)
-      if (Svg === undefined || tokens === null) return []
-      const size = sizeOf(window)
-      const usual = usualOf(account, window)
-      const ratio = ratioOf(account, window)
-      const isNews = ratio !== null && !isUsual(ratio)
-      const sizes = size === null ? [] : [...sizesBefore(account, window).slice(0, CHART.most - 1).reverse(), size]
-      return [
-        <Box key={`spent-${window.kind}`} flexDirection="row" alignItems="center" columnGap={2} width={isAbreast ? '48%' : '100%'}>
-          {sizes.length < 2 ? (
-            []
-          ) : (
-            <Box flexShrink={0}>
-              <Svg
-                source={columnsOf(sizes, isNews ? 'warning' : 'success')}
-                alt={`Весь лимит по порядку: ${sizes.map(dollars).join(', ')} $`}
-                width={CHART.width}
-                height={CHART.height}
-              />
-            </Box>
-          )}
-          <Box flexDirection="column" flexShrink={1}>
-            <Text size="footnote">
-              <Text weight="bold">{`${capitalized(LIMIT_NAME[window.kind] ?? '')}: `}</Text>
-              <Text {...(isNews ? { color: 'warning', weight: 'bold' as const } : { dimColor: true })}>
-                {`лимит ${ratio === null ? 'сравню, когда накоплю прошлые' : isNews ? formatRatio(ratio) : 'как обычно'}`}
-              </Text>
-            </Text>
-            <Text size="footnote" tabular>{`ушло ≈ ${unbroken(formatMany(tokens.gone))} токенов, осталось ${unbroken(formatMany(tokens.left))}`}</Text>
-            {size === null ? (
-              []
-            ) : (
-              <Text size="footnote" tabular dimColor>{`весь ≈ ${dollars(size)} $${usual === null ? '' : `, обычно ${dollars(usual)} $`}`}</Text>
-            )}
-          </Box>
-        </Box>,
-      ]
-    })
+    const cards = spentCards(account, list)
     const spentBox =
       !isSpentShown || !hasLimits ? (
         []
-      ) : (
-        <Box key="spent" flexDirection="column" alignItems="center" rowGap={1} width="100%">
-          {cards.length > 0 ? (
-            <Box key="spent-cards" flexDirection="row" flexWrap="wrap" justifyContent="space-between" rowGap={1} width="100%">
-              {cards}
-            </Box>
-          ) : spentLines.length === 0 ? (
-            <Text key="spent-none" dimColor>
-              Начал считать. Цифры появятся, когда Claude немного поработает.
+      ) : cards.length === 0 ? (
+        <Text key="spent-none" dimColor {...quiet}>
+          {NOTHING_YET}
+        </Text>
+      ) : Svg === undefined ? (
+        <Box key="spent" flexDirection="column" alignItems="center" width="100%">
+          {cards.map(card => (
+            <Text key={`spent-${card.kind}`} color={card.change === null ? undefined : 'warning'} tabular>
+              {spentLine(card)}
             </Text>
-          ) : (
-            [...spentLines, ...sizeLines].map((line, i) => (
-              <Text key={`spent-${i}`} tabular weight="bold">
-                {line}
-              </Text>
-            ))
-          )}
-          <Text key="spent-hint" dimColor {...quiet}>
-            {`Считаю чаты Claude Code на этом компьютере. ${reread < 50 ? 'Лимит' : `${reread}% токенов — дешёвое повторное чтение разговора, поэтому лимит`} сравниваю в долларах по ценам API. С подписки их не берут.`}
-          </Text>
+          ))}
+        </Box>
+      ) : (
+        <Box key="spent" flexDirection="row" justifyContent="space-between" alignItems="stretch" width="100%">
+          {cards.map((card, i) => (
+            <Box key={`spent-${card.kind}`} flexDirection="column" borderStyle="round" width={cards.length === 1 ? '100%' : '49%'}>
+              <Text dimColor size="caption" wrap="truncate-end">{`${columns < NARROWEST ? 'За' : 'Токены за'} ${card.span}`}</Text>
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={1}>
+                <Text size="body" tabular weight="bold">{card.gone}</Text>
+                {card.sizes.length === 0 ? [] : <Svg {...chartOf(card, isNarrow ? 4 : 7)} />}
+              </Box>
+              <Box flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={1}>
+                <Text dimColor size="caption" tabular>{card.left}</Text>
+                {card.change === null ? [] : <Text color="warning" size="caption" tabular weight="bold">{card.change}</Text>}
+              </Box>
+              <Box
+                position="absolute"
+                bottom={0}
+                minWidth="100%"
+                {...(i === 0 ? { left: 0 } : { right: 0 })}
+                display="none"
+                hover={{ display: 'flex' }}
+                flexDirection="column"
+                borderStyle="round"
+                backgroundColor="userMessageBackground"
+              >
+                {card.details.map((line, n) => (
+                  <Text key={`detail-${n}`} size="caption" tabular wrap="truncate-end" {...(n === 0 ? { weight: 'bold' as const } : { dimColor: true })}>
+                    {line}
+                  </Text>
+                ))}
+              </Box>
+            </Box>
+          ))}
         </Box>
       )
 

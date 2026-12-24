@@ -60,6 +60,7 @@ describe('switches', () => {
       away: null,
       resume: null,
       night: null,
+      knowsNight: false,
       at: NOW,
     })
 
@@ -260,7 +261,7 @@ describe('auto-continue', () => {
 })
 
 describe('«Я спать»', () => {
-  test('one press: Claude is told at once, and told again when it is off', async ($, on) => {
+  test('one press turns it on, one turns it off, and Claude is told as it next reads', async ($, on) => {
     const { store, told } = world(on, LIMITS)
     composer(on)
     await $.session.start(START)
@@ -270,13 +271,68 @@ describe('«Я спать»', () => {
     await ui.press({ key: 'sleep' })
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
     expect(await ui.find({ type: 'Text', text: /^Ночь: после лимита продолжу сам/ })).toBeDefined()
+    expect(store['mode:one']).toMatchObject({ away: { since: NOW }, knowsNight: false })
+    expect(told()).toEqual([])
+    await turn($, { reply: 'ГОТОВО' })
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
-    expect(store['mode:one']).toMatchObject({ away: { since: NOW } })
+    await ui.press({ key: 'night-ok' })
 
     await ui.press({ key: 'sleep' })
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
+    expect(store['mode:one']).toMatchObject({ away: null, knowsNight: true }) // Claude is still to hear
+    await turn($)
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE), expect.stringMatching(DAY_NOTE)])
     expect(store['mode:one']).toBeUndefined() // nothing worth keeping on disk
+  })
+
+  test('pressed back and forth it tells Claude nothing, or one thing', async ($, on) => {
+    const { clock, told } = world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const press = async (times: number) => {
+      for (let i = 0; i < times; i += 1) await ui.press({ key: 'sleep' })
+    }
+    await press(6)
+    await say($, 'Привет')
+    await turn($)
+    expect(told()).toEqual([])
+
+    // While Claude works it is told once the button is let be, or as its next tool starts.
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await press(3)
+    await clock.advance(4_000)
+    await press(2)
+    await clock.advance(4_000)
+    expect(told()).toEqual([])
+    await clock.advance(1_000)
+    expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
+    await press(1)
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE), expect.stringMatching(DAY_NOTE)])
+    await press(2)
+    await clock.advance(10_000)
+    expect(told()).toHaveLength(2)
+  })
+
+  test('what a press picked up goes with it; what the night itself waits for stays', async ($, on) => {
+    const { clock } = world(on, SPENT_SESSION)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу после сброса/ })) !== undefined
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await clock.advance(MIN)
+    await ui.press({ key: 'sleep' })
+    expect(await waits()).toBe(true)
+    await ui.press({ key: 'sleep' })
+    expect(await waits()).toBe(false)
+
+    await ui.press({ key: 'sleep' })
+    await clock.advance(MIN)
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await ui.press({ key: 'sleep' })
+    expect(await waits()).toBe(true)
   })
 
   test('in the first hour the person still sets up the night; later their message ends it', async ($, on) => {
@@ -289,6 +345,7 @@ describe('«Я спать»', () => {
     expect(await ui.find({ type: 'Text', text: /^Claude сейчас ничего не делает/ })).toBeDefined()
 
     await say($, 'Собери ролик, я спать')
+    expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
     await $.turn.start({ text: '', turnId: 'turn' })
     expect((await ui.find({ type: 'Text', text: /^Ещё/ }))?.text).toBe('Ещё 1 ч можно дописывать задания, потом твоё сообщение выключит режим.')
     await skip(36 * MIN)
@@ -414,7 +471,10 @@ describe('«Я спать»', () => {
     on('session.compact', () => ({ messages: [{ role: 'user', text: 'Сводка', toolUses: [] }], tokensAfter: 30_000 }))
     await $.session.start(START)
 
+    await turn($, { reply: 'ГОТОВО' })
+    expect(told()).toEqual([]) // told by the chat's earlier run
     await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'Сводка', toolUses: [] }] })
+    await turn($, { reply: 'ГОТОВО' })
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
   })
 
@@ -678,6 +738,6 @@ describe('/clear', () => {
     await $.session.load({ messages: [] })
     expect(store['later:one']).toHaveLength(1)
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
-    expect(told()).toHaveLength(1)
+    expect(told()).toEqual([])
   })
 })

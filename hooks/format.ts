@@ -77,7 +77,8 @@ export function formatMany(n: number): string {
   return `${formatShort(n / size)} ${word}`
 }
 
-const formatShort = (n: number) => (n < 10 ? n.toFixed(1).replace(/\.0$/, '').replace('.', ',') : String(Math.round(n)))
+// "1,9", "48".
+export const formatShort = (n: number) => (n < 10 ? n.toFixed(1).replace(/\.0$/, '').replace('.', ',') : String(Math.round(n)))
 
 // "в 1,9 раза больше обычного", "в 2 раза меньше обычного".
 export function formatRatio(ratio: number): string {
@@ -158,6 +159,8 @@ export function titleOf({ text, pictures = [] }: { text: string; pictures?: read
   const extra = pictures.length === 0 ? '' : pictures.length === 1 ? 'скриншот' : plural(pictures.length, 'скриншот', 'скриншота', 'скриншотов')
   return `«${[preview(text, max), extra].filter(part => part !== '').join(' + ')}»`
 }
+
+export const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 // The start of a held message, on one line, to tell it by.
 export function preview(text: string, max = 28): string {

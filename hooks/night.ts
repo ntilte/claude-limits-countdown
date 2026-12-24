@@ -19,6 +19,7 @@ const night = atom({ plugin: 'limits-countdown', key: 'night' } as const, null)
 const stepAt = atom({ plugin: 'limits-countdown', key: 'stepAt' } as const, 0)
 const leftOn = atom({ plugin: 'limits-countdown', key: 'leftOn' } as const, [] as string[])
 const streak = atom({ plugin: 'limits-countdown', key: 'streak' } as const, NO_STREAK)
+const knowsNight = atom({ plugin: 'limits-countdown', key: 'knowsNight' } as const, false)
 
 // A failure this soon after a continuation counts as the continuation failing:
 // each one in a row makes the next pause longer, and an outage costs nothing.
@@ -30,6 +31,7 @@ const UNKNOWN_RESET_MS = 30 * MIN_MS
 // Stops in a row with no tool call in between before the agent is let be.
 const MAX_IDLE_STOPS = 2
 const MAX_NUDGES = 50
+const LET_BE_MS = 5_000
 const MAX_RESUMES = 50
 // A message of the queue due this close to a continuation carries the work on.
 const QUEUE_SLACK_MS = 5 * MIN_MS
@@ -99,8 +101,10 @@ async function saveMode($: EngineInterface) {
     away: await read($, away),
     resume: await read($, resume),
     night: await read($, night),
+    knowsNight: await read($, knowsNight),
   }
-  const isPlain = !kept.settings.autoContinue && kept.settings.weekCap === null && !kept.away && !kept.resume && !kept.night
+  const isPlain =
+    !kept.settings.autoContinue && kept.settings.weekCap === null && !kept.away && !kept.resume && !kept.night && !kept.knowsNight
   try {
     const key = await sessionKey($, 'mode')
     if (isPlain) await $.store.delete(key)
@@ -119,6 +123,9 @@ export async function restoreMode($: EngineInterface, t: number) {
     if (switches !== null) await update($, settings, () => switches)
     const sleeping = awayOf(a)
     if (sleeping !== null) await update($, away, () => sleeping)
+    // Up to 0.14 Claude was told at the press itself.
+    const knew = (kept as { knowsNight?: unknown }).knowsNight ?? sleeping !== null
+    await update($, knowsNight, () => knew === true)
     const log = nightOf(n)
     if (log !== null) await update($, night, () => log)
     const waiting = resumeOf(r)
@@ -158,8 +165,8 @@ export async function moveMode($: EngineInterface, switches: ModeSettings, sleep
   if (sleeping === null && !switches.autoContinue && switches.weekCap === null) return
   await update($, settings, () => switches)
   await update($, away, () => sleeping)
+  await update($, knowsNight, () => false)
   await saveMode($)
-  if (sleeping !== null) await tell($, NIGHT_NOTE)
 }
 
 export async function setSettings($: EngineInterface, change: (s: ModeSettings) => ModeSettings) {
@@ -167,6 +174,7 @@ export async function setSettings($: EngineInterface, change: (s: ModeSettings) 
   const after = await update($, settings, change)
   await saveMode($)
   if (after.autoContinue && !before.autoContinue) await pickUp($)
+  if (!after.autoContinue && before.autoContinue && !(await goesOn($))) await cancelResume($)
 }
 
 async function log($: EngineInterface, change: (n: Night) => Night) {
@@ -217,17 +225,45 @@ export async function fallAsleep($: EngineInterface) {
   await update($, streak, () => NO_STREAK)
   await update($, night, last => nextNight(last, t))
   await saveMode($)
-  await tell($, NIGHT_NOTE)
+  await tellSoon($)
   await pickUp($)
 }
 
 export async function wakeUp($: EngineInterface) {
-  if ((await read($, away)) === null) return
+  const sleeping = await read($, away)
+  if (sleeping === null) return
   await update($, away, () => null)
   await update($, streak, () => NO_STREAK)
   await saveMode($)
-  await tell($, DAY_NOTE)
+  // What the press had picked up goes with it; a turn cut in the night itself is still gone on with.
+  if ((await read($, work)).at < sleeping.since && !(await goesOn($))) await cancelResume($)
+  await tellSoon($)
   $.ui.toast('С возвращением! Ночной режим выключен.')
+}
+
+// Claude hears of the night only when it is about to read something, and then
+// only of what changed since the last time: the button pressed back and forth
+// costs nothing. What is told as a tool starts or runs comes with its result.
+export async function tellMode($: EngineInterface) {
+  const isNight = (await read($, away)) !== null
+  let isNews = false
+  await update($, knowsNight, knew => {
+    isNews = knew !== isNight
+    return isNight
+  })
+  if (!isNews) return
+  await saveMode($)
+  await tell($, isNight ? NIGHT_NOTE : DAY_NOTE)
+}
+
+// A press while Claude works is told once the person has let the button be.
+let presses = 0
+async function tellSoon($: EngineInterface) {
+  presses += 1
+  const mine = presses
+  $.clock.after(LET_BE_MS, async () => {
+    if (mine === presses && (await read($, work)).state === 'busy') await tellMode($)
+  })
 }
 
 const isSettling = (sleeping: Away, t: number) => t - sleeping.since < SETTLING_MS
@@ -265,6 +301,7 @@ export async function personSpoke($: EngineInterface, isMidTurn: boolean) {
     else if (summary !== null) await clearNight($)
     await personIsBack($, writtenAt)
   }
+  await tellMode($)
   await tellNear($, t)
 }
 
@@ -313,7 +350,8 @@ export async function warnNear($: EngineInterface) {
 // The conversation was summed up, and what Claude was told went with it.
 export async function wasCompacted($: EngineInterface) {
   await update($, warned, () => ({}))
-  if ((await read($, away)) !== null) await tell($, NIGHT_NOTE)
+  await update($, knowsNight, () => false)
+  await saveMode($)
 }
 
 export async function countTool($: EngineInterface, isMain: boolean) {
@@ -485,6 +523,7 @@ export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | 
   }
   await update($, streak, r => ({ ...r, tools: 0, idle }))
   await log($, n => ({ ...n, nudges: n.nudges + 1 }))
+  await tellMode($)
   return NUDGE
 }
 

@@ -1,93 +1,112 @@
+<div align="center">
+
+<img src=".claude-plugin/icon.png" width="88" alt="">
+
 # Limits countdown
 
-Мод для Claude Code: над полем ввода видно, сколько осталось до сброса лимитов и сколько занято контекста, можно отложить сообщения на потом и оставить Claude работать на ночь. Работает в терминале и во вкладке Code приложения Claude Desktop.
+Your Claude limits above the prompt, messages sent later, and Claude at work while you sleep.
 
-```
-   Сессия      92%    Неделя      58%    Контекст    18%
-   ━━━━━━━━━━━━━━─    ━━━━━━━━━──────    ━━━────────────     [⇅] [◷] [$] [☾] [⚙]
-   2 ч 49 мин         2 д 18 ч           176k из 1M
+**English** · [Русский](README.ru.md)
 
-   Когда закончит: «Проверь звук»                   [Сейчас] [Отменить]
-   Отправлю через 2 ч: «Запусти тесты»              [Сейчас] [Отменить]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/band-dark.png">
+  <img src="docs/band-light.png" width="760" alt="The band above the prompt: session, week and context gauges with five buttons">
+</picture>
 
-В приложении кнопки нарисованы значками, подсказка появляется при наведении: сжать, отложить, расход, «Я спать», настройки. В узком чате они встают под полоски одним рядом. В терминале на кнопках слова.
+</div>
 
-- **Лимиты.** Время до сброса окна сессии (5 ч) и недели. От 75% цвет жёлтый, от 90% красный. Все открытые чаты одного аккаунта показывают одни и те же свежие цифры. Новый чат узнаёт свои после первого ответа, до этого показывает последние известные. Когда лимит на исходе (сессия от 90%, неделя от 95%), об этом узнаёт и сам Claude: начатое продолжает, а перед действительно большим спрашивает тебя.
-- **Расход** (кнопка с купюрой). Сколько токенов ушло из лимита сессии и недели и сколько примерно осталось. Мод помнит размер прошлых окон, и если лимит заметно вырос или его урезали, напишет об этом сам.
-- **Контекст.** Сколько занято окна. Кнопка «Сжать» запускает `/compact` после подтверждения. Пока Claude работает, она бледная.
-- **Отложенные сообщения.** Напиши сообщение, нажми «Отложить» и выбери: «когда закончит», 30 мин, 1 ч, 2 ч, «после сброса» или своё время («другое»: `90`, `2ч`, `1ч30м`). Можно отложить несколько подряд, со скриншотами тоже.
-- **«Я спать»** (кнопка ☾). Одно нажатие перед сном: Claude работает сам, пережидает лимиты и собирает вопросы к утру.
+A mod for [Claude Code](https://claude.com/claude-code). It works in the terminal and in the Code tab of Claude Desktop. The interface is in Russian.
 
-## Отложенные сообщения
-
-- «Когда закончит» предлагается, пока Claude работает: сообщение уйдёт через 10 секунд после того, как он всё сделает. Фоновую работу мод тоже ждёт. Команда, которая идёт дольше часа, считается забытым сервером, и её он больше не ждёт. Следующие такие сообщения идут «следом», каждое отдельным заданием. Если посреди работы кончится лимит, мод дождётся сброса.
-- «После сброса» — это когда снова можно писать: сброс окна сессии, а если неделя уже на 100%, то сброс недели. Второе такое сообщение уходит «после 2-го сброса» и так далее: работу можно оставить на несколько окон вперёд.
-- Если к сроку лимит исчерпан, сообщения ждут сброса и уходят по порядку.
-- Сообщения уходят, пока приложение открыто. Очередь переживает перезапуск; если срок прошёл больше 10 минут назад, сообщение ждёт кнопки «Сейчас».
-- Если один чат открыт в двух окнах, сообщение уйдёт только из одного, а отменённое не уйдёт ни из какого.
-- «Отменить» возвращает текст в поле ввода: его можно поправить и отложить заново. Если ты уже пишешь другое, он встанет следом.
-- После «Стоп» приложение не даёт модам ничего отправлять, пока ты сам не напишешь. Мод об этом предупредит.
-- **Скриншоты.** Проще всего сначала нажать «Отложить» и выбрать время, а потом отправить сообщение со скриншотом: уйдёт всё сразу. Если текст уже был написан, мод заберёт только его: картинок в поле приложение модам не показывает. Скриншот останется, нажми Enter, и он добавится к тому же сообщению. Красная надпись «Prompt blocked by a hook» при этом не ошибка: так приложение помечает всё, что не ушло сразу. Мод хранит копию картинки во временной папке чата, Claude потом открывает её сам. Другие файлы отложить нельзя.
-
-Команды: `/later 2ч текст`, `/later потом текст` (когда закончит), `/later сброс текст`, `/later` — список, `/later отмена` — отменить все.
-
-## Расход
-
-Anthropic не публикует размер лимита, сервер присылает только проценты. Мод складывает траты всех чатов Claude Code на этом компьютере и делит на то, насколько выросли проценты.
-
-- Токены примерные: одни и те же проценты уходят на разное их число. Обычно почти всё это повторное чтение разговора, а оно дешёвое.
-- Поэтому размер лимита мод сравнивает в долларах по ценам API. С подписки эти деньги не берут, это просто общая мерка для всех видов токенов.
-- Сравнивать он начнёт, когда накопит три окна сессии или одну неделю. Разница в пятую часть от окна к окну нормальна, сам он сообщит об изменении примерно в полтора раза.
-- Claude в браузере, в телефоне и на других компьютерах тоже тратит лимит, но мод этого не видит, и лимит покажется меньше, чем есть.
-
-Столбики показывают размер прошлых лимитов по порядку, последний цветной — нынешний.
-
-## «Я спать»
-
-Включается кнопкой ☾ и действует только в том чате, где нажато. Пока режим включён, кнопка подсвечена.
-
-- **Лимит.** Мод ждёт сброса и через минуту после него просит продолжить. При временной ошибке API пробует снова через 5 минут, потом всё реже, до раза в час.
-- **Вопросы.** Claude решает сам, а вопросы собирает в конце под заголовком «Вопросы на потом». Правила проекта остаются в силе: необратимое и то, на что нужно твоё согласие, он записывает вопросом, если ты сам прямо этого не поручил.
-- **Запросы разрешений.** Мод отвечает «нет», чтобы карточка не держала работу до утра. Разрешать за тебя он ничего не станет.
-- **Остановки.** Если Claude остановился, не закончив, мод подталкивает его, пока он не напишет отдельной последней строкой ГОТОВО. Если работает фоновая команда, мод ждёт её, но через час просит проверить.
-- **«Стоп».** После него мод ничего не делает за тебя, пока ты не напишешь.
-
-Первый час можно дописывать задания. Потом первое же твоё сообщение выключает режим, и Claude узнаёт, что ты вернулся.
-
-Утром над полем сводка: «Пока тебя не было: 2 продолжения, 3 вопроса на потом, Claude сделал всё, что мог без тебя». Кнопка «Вопросы» показывает список, отвечать можно по номерам. Если мод остановился сам, там же написано почему.
-
-## Шестерёнка ⚙
-
-Настройки действуют для этого чата и переживают перезапуск.
-
-- **Продолжать после лимита.** То же ожидание сброса, что и ночью, но днём: Claude при этом может задавать вопросы. Напишешь сам — ожидание отменится.
-- **Потолок недели** (80%, 90%, 95% или нет). Когда неделя дошла до потолка, сам мод ничего не продолжает. Отложенные сообщения всё равно уходят: их поставил ты.
-
-## Что нужно знать
-
-- Мод перестаёт продолжать и ждёт тебя, если Claude дважды подряд останавливается, ничего не сделав, или после 50 подталкиваний или 50 продолжений.
-- Всё работает, только пока приложение открыто и компьютер не спит. В Claude Desktop есть настройка, не дающая компьютеру уснуть.
-- Мод ничего не отправляет в интернет. На диске он хранит очередь, настройки чата и ночные вопросы, а записи чатов, где месяц ничего не менялось, удаляет.
-- Встроенную галочку Claude «Auto-continue when limits reset» включать не нужно: мод делает то же самое.
-
-## Установка
+## Install
 
 ```
 /plugin install limits-countdown --marketplace ntilte/claude-limits-countdown
 ```
 
-После установки или обновления (`claude plugin update limits-countdown@ntd-local`) набери в открытом чате `/reload-plugins` или перезапусти Claude.
+Then type `/reload-plugins` in the chats that are already open. You need a Claude Code that supports mods (tested on 2.1.355).
 
-## Разработка
+## What it does
+
+| | |
+| --- | --- |
+| **Limits** | Time left until the session and the week reset, the same in every chat. |
+| **Context** | How full the window is, with a button to compact it. |
+| **Send later** | Messages that go at a set time, once Claude is done, or after a reset. Screenshots too. |
+| **Usage** | Tokens spent and left, and a warning when the limit itself has changed. |
+| **Night mode** | One press of ☾, and Claude works alone until morning. |
+
+## Send later
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/queue-dark.png">
+  <img src="docs/queue-light.png" width="440" alt="Two messages in the queue">
+</picture>
+
+Write a message, press the clock and pick when it goes: once Claude is done, in 30 minutes, 1 or 2 hours, after the reset, or at a time of your own (`90`, `2ч`, `1ч30м`).
+
+- Several messages wait in a queue and go in order, each as a task of its own.
+- If the limit is spent when a message is due, it waits for the reset.
+- Cancelling puts the text back into the prompt box.
+- With a screenshot, pick the time first and then send the message. If the text was written before that, press Enter once more to add the picture.
+- Claude Code marks every message a mod holds back with “Prompt blocked by a hook”. That is not an error.
+
+| Command | |
+| --- | --- |
+| `/later 2ч text` | in two hours |
+| `/later потом text` | once Claude is done |
+| `/later сброс text` | after the reset |
+| `/later` | the queue |
+| `/later отмена` | cancel everything |
+
+## Usage
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/spent-dark.png">
+  <img src="docs/spent-light.png" width="440" alt="Tokens spent in the session and the week">
+</picture>
+
+Anthropic does not publish the size of a limit, only the percentage used. The mod adds up what all Claude Code chats on this computer spend and divides it by how far the percentage moved.
+
+- The columns are the sizes of past limits, the coloured one is the present limit. Hover over a card for details.
+- Sizes are compared in dollars at API prices, because most tokens are cheap re-reads of the conversation. You are not charged this money.
+- Comparing starts after three sessions or one week. A change of about 1.5 times is reported on its own.
+- Claude on the web, on a phone or on another computer spends the same limit unseen, so the limit then looks smaller than it is.
+
+## Night mode
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/night-dark.png">
+  <img src="docs/night-light.png" width="440" alt="What happened overnight and the questions left">
+</picture>
+
+Press ☾ before you go to bed. It works in the chat where you pressed it.
+
+- **Limits.** Claude goes on a minute after the reset. After a passing API error it tries again, less and less often.
+- **Questions.** Claude decides for itself and keeps a numbered list of questions for the morning. Anything irreversible that you did not ask for goes on that list.
+- **Permissions.** Requests are answered with a no, so that a card does not hold the work up. The mod never says yes for you.
+- **Stops.** If Claude stops halfway, it is sent on until it writes ГОТОВО (“done”).
+
+For the first hour you can still add tasks. After that your first message ends the mode. Claude hears about the switch only with its next request, so pressing the button back and forth adds nothing to the context.
+
+## Settings
+
+The ⚙ settings belong to one chat and survive a restart.
+
+- **Continue after a limit:** wait for the reset in the daytime too.
+- **Weekly cap:** past 80, 90 or 95% of the week the mod continues nothing on its own.
+
+## Good to know
+
+- Everything works only while the app is open and the computer is awake.
+- After Stop, Claude Code lets no mod send anything until you write yourself.
+- The mod gives up after two stops in a row with nothing done, 50 nudges or 50 continuations.
+- Nothing is sent to the internet. The queue, settings and night questions are kept on your disk, and chats left untouched for a month are forgotten.
+
+## Development
 
 ```
 claude plugin test .
 claude plugin validate .
 ```
 
-Нужен Claude Code с поддержкой модов (проверено на 2.1.355).
-
----
-
-**English.** A Claude Code mod with a Russian UI: time left until the session and weekly limits reset, context fill with a compact button, and a queue of messages to send later (at a time, once Claude is done, after the next reset or the ones after it). One press of ☾ ("I'm off to bed") leaves Claude working alone: it waits limits out, collects its questions for the morning, answers permission requests with a no and is nudged on until it writes ГОТОВО. Claude is told when a limit is running out. Install with `/plugin install limits-countdown --marketplace ntilte/claude-limits-countdown`.
+`hooks/` holds the mod, `tests/` its tests, `types/` the values it keeps.
