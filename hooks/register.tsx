@@ -1,10 +1,8 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionContextUsage } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, SessionContextUsage } from 'claude-code'
 
 import type { Armed, Context, Later, Limit, Reading } from '../types'
 import {
-  BAR_WIDTH,
-  barOf,
   contextMeter,
   describeContext,
   describeLimits,
@@ -19,6 +17,8 @@ import {
   splitDelay,
   titleOf,
 } from './format'
+import { barOf, CHART, columnsOf, tileOf } from './icons'
+import type { Icon } from './icons'
 import { hasNewWindow, isSameAccount, nextReset, plain } from './limits'
 import {
   CAPS,
@@ -51,7 +51,6 @@ import { keepPictures } from './pictures'
 import {
   add,
   addedText,
-  callOff,
   closePicker,
   edit,
   GRACE_MS,
@@ -67,6 +66,7 @@ import {
   queueOf,
   resolveChain,
   sendDue,
+  takeBack,
   whenOf,
 } from './queue'
 import {
@@ -285,8 +285,23 @@ async function tick($: EngineInterface) {
   await sendDue($)
 }
 
+// Of the band's width in columns: where words give way to pictures, where two
+// things go side by side, what the buttons take, and what a gauge wants beside
+// them and needs at the least.
+const NARROW = 50
+const WIDE = 72
+const TILES = 30
+const METER = 13
+const METER_LEAST = 8
+// A column on the desktop, in pixels: a digit of its font.
+const CELL_PX = 8.9
+
+// The app heads every message a mod keeps back with a red "Prompt blocked by a
+// hook", and the words under it are all the mod has a say in.
+const ALL_IS_WELL = 'Всё в порядке, так и должно быть.'
 const LIMIT_NAME: Record<string, string | undefined> = { five_hour: 'сессия', seven_day: 'неделя' }
 const dollars = (usd: number) => (usd < 10 ? usd.toFixed(1).replace('.', ',') : String(Math.round(usd)))
+const unbroken = (text: string) => text.replace(/ /g, '\u00a0')
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export const register: Register = on => {
@@ -397,7 +412,9 @@ export const register: Register = on => {
       if (pictures.length > 0) {
         await edit($, list => list.map(item => (item.id === last.id ? { ...item, pictures: [...(item.pictures ?? []), ...pictures] } : item)))
         await update($, taken, () => last)
-        return { drop: `Скриншот добавлен к отложенному сообщению.` }
+        const list = await read($, queue)
+        const item = list.find(item => item.id === last.id)
+        return { drop: `${ALL_IS_WELL} Скриншот добавлен к отложенному сообщению${item === undefined ? '' : ` ${titleOf(item)}, уйдут вместе: ${whenOf(list, item, t)}`}.` }
       }
     }
 
@@ -416,7 +433,7 @@ export const register: Register = on => {
     }
     const lost = sent.length > pictures.length ? ' Сохранить получилось не все вложения: файлы отложить нельзя, только картинки.' : ''
 
-    return { drop: `${addedText(await read($, queue), added, t)}${lost}` }
+    return { drop: `${ALL_IS_WELL} ${addedText(await read($, queue), added, t)}${lost}` }
   }).catch(($, e, next) => next(e)) // a fault here never holds a message back
 
   // Esc or the Stop button: what was stopped is not gone on with.
@@ -493,10 +510,10 @@ export const register: Register = on => {
       }
     }
     if (/^(отмена|cancel|off|стоп)$/i.test(args)) {
-      await callOff($)
+      const isBack = await takeBack($)
       await closePicker($)
       return {
-        text: list.length > 0 ? `Отложенные сообщения отменены: ${list.length}.` : 'Отложенная отправка отменена.',
+        text: list.length > 0 ? `Отложенные сообщения отменены: ${list.length}.${isBack ? ' Текст вернул в поле ввода.' : ''}` : 'Отложенная отправка отменена.',
       }
     }
 
@@ -560,6 +577,37 @@ export const register: Register = on => {
     const { Box, Button, Input, Text } = elements
     // Bars are drawn where the surface has images; the terminal keeps its row of text.
     const Svg = e.surface !== 'terminal' && 'Svg' in elements ? elements.Svg : undefined
+    const columns = e.props.bodyColumns ?? 80
+    const isNarrow = Svg !== undefined && columns < NARROW
+    const quiet = Svg === undefined ? {} : { size: 'footnote' as const }
+
+    // A button as a picture; what it does shows under the pointer.
+    const tile = (
+      key: string,
+      icon: Icon,
+      label: string,
+      hint: string,
+      onPress: () => unknown,
+      look: { color?: string; isOn?: boolean; isOff?: boolean; isSmall?: boolean } = {},
+    ) => {
+      if (Svg === undefined) return []
+      const { isSmall = false, ...rest } = look
+      const width = isSmall ? 28 : 36
+      const height = isSmall ? 26 : 30
+      return (
+        <Box key={`${key}-tile`} flexShrink={0}>
+          <Button key={key} label={label} plain {...(look.isOn ? { variant: 'primary' as const } : {})} onPress={onPress}>
+            <Svg source={tileOf({ icon, width, height, ...rest })} alt={label} width={width} height={height} />
+          </Button>
+          <Box position="absolute" bottom={2} left={0} display="none" hover={{ display: 'flex' }} borderStyle="round" backgroundColor="userMessageBackground">
+            <Text size="caption">{hint}</Text>
+          </Box>
+        </Box>
+      )
+    }
+    // The app sets the lines of a row of buttons close; in a Box each, they
+    // keep the row's own gap.
+    const spaced = (row: readonly RenderElement[]) => row.map((child, i) => <Box key={`choice-${i}`}>{child}</Box>)
     const picking = await read($, isPicking)
     const typing = await read($, isTyping)
     const setting = await read($, isSetting)
@@ -584,13 +632,21 @@ export const register: Register = on => {
       const sent = sendDue($, id)
       return e.props.isWorking ? undefined : sent
     }
+    // One question at a time: each closes the one that was open.
     const openPicker = async () => {
       await update($, isSetting, () => false)
+      await update($, isConfirming, () => false)
       await update($, isPicking, () => true)
     }
     const openSettings = async () => {
       await closePicker($)
+      await update($, isConfirming, () => false)
       await update($, isSetting, () => true)
+    }
+    const askToCompact = async () => {
+      await closePicker($)
+      await update($, isSetting, () => false)
+      await update($, isConfirming, () => true)
     }
 
     // What the unattended modes did, until the person says they saw it.
@@ -687,13 +743,17 @@ export const register: Register = on => {
               {line}
             </Text>
           </Box>
-          <Button key={`later-now-${item.id}`} label="Сейчас" dimColor onPress={() => sendNow(item.id)} />
-          <Button
-            key={`later-cancel-${item.id}`}
-            label="Отменить"
-            dimColor
-            onPress={() => void callOff($, item.id)}
-          />
+          {isNarrow ? (
+            [
+              tile(`later-now-${item.id}`, 'send', 'Сейчас', 'Отправить сейчас', () => sendNow(item.id), { isSmall: true }),
+              tile(`later-cancel-${item.id}`, 'cancel', 'Отменить', 'Отменить, текст вернётся в поле', () => takeBack($, item.id), { isSmall: true }),
+            ]
+          ) : (
+            [
+              <Button key={`later-now-${item.id}`} label="Сейчас" dimColor onPress={() => sendNow(item.id)} />,
+              <Button key={`later-cancel-${item.id}`} label="Отменить" dimColor onPress={() => takeBack($, item.id)} />,
+            ]
+          )}
         </Box>
       )
     })
@@ -714,7 +774,7 @@ export const register: Register = on => {
           )}
           {follows ? (
             <Text key="later-picture" dimColor>
-              Был скриншот? Он остался в поле: нажми Enter, добавлю его к этому сообщению.
+              Был скриншот? Модам его не видно, он остался в поле. Нажми Enter, и он уйдёт вместе с этим сообщением.
             </Text>
           ) : (
             []
@@ -763,12 +823,57 @@ export const register: Register = on => {
       return [`${name}: ${verdict} (сейчас весь ≈ ${dollars(size)} $${row})`]
     })
     const reread = Math.round((1 - (windows.flatMap(window => tokensOf(window)?.fresh ?? [])[0] ?? 1)) * 100)
+    // The same as pictures: a limit's past sizes as columns, the present one last.
+    const isAbreast = columns >= WIDE && windows.length > 1
+    const cards = windows.flatMap(window => {
+      const tokens = tokensOf(window)
+      if (Svg === undefined || tokens === null) return []
+      const size = sizeOf(window)
+      const usual = usualOf(account, window)
+      const ratio = ratioOf(account, window)
+      const isNews = ratio !== null && !isUsual(ratio)
+      const sizes = size === null ? [] : [...sizesBefore(account, window).slice(0, CHART.most - 1).reverse(), size]
+      return [
+        <Box key={`spent-${window.kind}`} flexDirection="row" alignItems="center" columnGap={2} width={isAbreast ? '48%' : '100%'}>
+          {sizes.length < 2 ? (
+            []
+          ) : (
+            <Box flexShrink={0}>
+              <Svg
+                source={columnsOf(sizes, isNews ? 'warning' : 'success')}
+                alt={`Весь лимит по порядку: ${sizes.map(dollars).join(', ')} $`}
+                width={CHART.width}
+                height={CHART.height}
+              />
+            </Box>
+          )}
+          <Box flexDirection="column" flexShrink={1}>
+            <Text size="footnote">
+              <Text weight="bold">{`${capitalized(LIMIT_NAME[window.kind] ?? '')}: `}</Text>
+              <Text {...(isNews ? { color: 'warning', weight: 'bold' as const } : { dimColor: true })}>
+                {`лимит ${ratio === null ? 'сравню, когда накоплю прошлые' : isNews ? formatRatio(ratio) : 'как обычно'}`}
+              </Text>
+            </Text>
+            <Text size="footnote" tabular>{`ушло ≈ ${unbroken(formatMany(tokens.gone))} токенов, осталось ${unbroken(formatMany(tokens.left))}`}</Text>
+            {size === null ? (
+              []
+            ) : (
+              <Text size="footnote" tabular dimColor>{`весь ≈ ${dollars(size)} $${usual === null ? '' : `, обычно ${dollars(usual)} $`}`}</Text>
+            )}
+          </Box>
+        </Box>,
+      ]
+    })
     const spentBox =
       !isSpentShown || !hasLimits ? (
         []
       ) : (
         <Box key="spent" flexDirection="column" alignItems="center" rowGap={1} width="100%">
-          {spentLines.length === 0 ? (
+          {cards.length > 0 ? (
+            <Box key="spent-cards" flexDirection="row" flexWrap="wrap" justifyContent="space-between" rowGap={1} width="100%">
+              {cards}
+            </Box>
+          ) : spentLines.length === 0 ? (
             <Text key="spent-none" dimColor>
               Начал считать. Цифры появятся, когда Claude немного поработает.
             </Text>
@@ -779,7 +884,7 @@ export const register: Register = on => {
               </Text>
             ))
           )}
-          <Text key="spent-hint" dimColor>
+          <Text key="spent-hint" dimColor {...quiet}>
             {`Считаю чаты Claude Code на этом компьютере. ${reread < 50 ? 'Лимит' : `${reread}% токенов — дешёвое повторное чтение разговора, поэтому лимит`} сравниваю в долларах по ценам API. С подписки их не берут.`}
           </Text>
         </Box>
@@ -789,7 +894,8 @@ export const register: Register = on => {
       <Button key={key} label={`${isOn ? '✓' : '○'} ${label}`} {...(isOn ? { variant: 'primary' as const } : { dimColor: true })} onPress={flip} />
     )
 
-    const laterRow = setting
+    // The question that is open, if one is: the switches, a message to write, a time.
+    const asking = setting
       ? [
           toggle('set-continue', switches.autoContinue, 'Продолжать после лимита', () =>
             setSettings($, s => ({ ...s, autoContinue: !s.autoContinue })),
@@ -811,7 +917,7 @@ export const register: Register = on => {
           ]
         : picking && typing
           ? [
-              <Text key="later-ask" dimColor weight="bold">Через</Text>,
+              ...(isNarrow ? [] : [<Text key="later-ask" dimColor weight="bold">Через</Text>]),
               <Input key="later-custom" placeholder="90 мин, 2ч, 1ч30м" submitLabel="ок" onSubmit={value => void custom(value)} />,
               <Button key="later-back" label="Назад" dimColor onPress={() => update($, isTyping, () => false)} />,
             ]
@@ -842,36 +948,7 @@ export const register: Register = on => {
                 <Button key="later-other" label="другое" onPress={() => update($, isTyping, () => true)} />,
                 <Button key="later-cancel" label="Отмена" dimColor onPress={() => void closePicker($)} />,
               ]
-            : [
-                <Button
-                  key="later"
-                  label={items.length > 0 ? 'Отложить ещё' : 'Отложить'}
-                  dimColor
-                  onPress={() => void openPicker()}
-                />,
-                ...(hasLimits
-                  ? [
-                      <Button
-                        key="spent-toggle"
-                        label={isSpentShown ? 'Скрыть расход' : 'Расход'}
-                        dimColor
-                        onPress={() => update($, isShowingSpent, shown => !shown)}
-                      />,
-                    ]
-                  : []),
-                <Button
-                  key="sleep"
-                  label="☾"
-                  {...(sleeping === null ? { dimColor: true } : { variant: 'primary' as const })}
-                  onPress={() => (sleeping === null ? fallAsleep($) : wakeUp($))}
-                />,
-                <Button
-                  key="settings"
-                  label={switches.autoContinue ? '⚙ автопродолжение' : '⚙'}
-                  {...(switches.autoContinue ? {} : { dimColor: true })}
-                  onPress={() => void openSettings()}
-                />,
-              ]
+            : null
 
     // What the night will do, and the one thing worth knowing now about it.
     const settling = sleeping === null ? 0 : sleeping.since + SETTLING_MS - t
@@ -886,29 +963,29 @@ export const register: Register = on => {
             ? [`Ещё ${formatLeft(settling)} можно дописывать задания, потом твоё сообщение выключит режим.`, false]
             : ['Выключится само, когда напишешь.', false]
     const hint = setting ? (
-      <Text key="set-hint" dimColor>
+      <Text key="set-hint" dimColor {...quiet}>
         Для этого чата. Кнопка ☾ — «Я спать»: Claude работает один до утра.
         Всё это работает, пока приложение открыто и компьютер не спит.
       </Text>
     ) : choice !== null && e.props.isWorking ? (
       // The engine hands over what is sent mid-turn only between two steps.
-      <Text key="armed-hint" dimColor>
+      <Text key="armed-hint" dimColor {...quiet}>
         Claude сейчас занят: отправленное появится здесь после его текущего шага.
       </Text>
     ) : choice?.isWritten ? (
-      <Text key="armed-hint" dimColor>
+      <Text key="armed-hint" dimColor {...quiet}>
         {stopped ? 'Claude остановлен, поэтому отправить сообщение нужно самому.' : 'В сообщении есть вставка: она сохранится, только если отправить его самому.'}
       </Text>
     ) : sleeping === null ? (
       []
     ) : (
-      <Box key="sleep-hint" flexDirection="column" alignItems="center">
+      <Box key="sleep-hint" flexDirection="column" alignItems={Svg === undefined || columns >= WIDE ? 'center' : 'flex-start'}>
         {log?.stop === undefined && !stopped ? (
-          <Text dimColor>Ночь: после лимита продолжу сам, вопросы соберу к утру. Не закрывай приложение, компьютер не должен уснуть.</Text>
+          <Text dimColor {...quiet}>Ночь: после лимита продолжу сам, вопросы соберу к утру. Не закрывай приложение, компьютер не должен уснуть.</Text>
         ) : (
           []
         )}
-        <Text {...(advice[1] ? { color: 'warning' } : { dimColor: true })}>{advice[0]}</Text>
+        <Text {...quiet} {...(advice[1] ? { color: 'warning' } : { dimColor: true })}>{advice[0]}</Text>
       </Box>
     )
 
@@ -937,15 +1014,25 @@ export const register: Register = on => {
               <Button key="compact-yes" label="Да" variant="primary" onPress={() => void compact()} />,
               <Button key="compact-no" label="Нет" onPress={() => update($, isConfirming, () => false)} />,
             ]
-          : [<Button key="compact" label="Сжать" dimColor onPress={() => update($, isConfirming, () => true)} />]
+          : [<Button key="compact" label="Сжать" dimColor onPress={() => void askToCompact()} />]
 
-    const laterBox = (
-      <Box key="later-row" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2} rowGap={1}>
-        {laterRow}
-      </Box>
-    )
+    const flipSpent = () => update($, isShowingSpent, shown => !shown)
+    const flipSleep = () => (sleeping === null ? fallAsleep($) : wakeUp($))
+    const laterLabel = items.length > 0 ? 'Отложить ещё' : 'Отложить'
+    const spentLabel = isSpentShown ? 'Скрыть расход' : 'Расход'
 
     if (Svg === undefined) {
+      const laterRow = asking ?? [
+        <Button key="later" label={laterLabel} dimColor onPress={() => void openPicker()} />,
+        ...(hasLimits ? [<Button key="spent-toggle" label={spentLabel} dimColor onPress={flipSpent} />] : []),
+        <Button key="sleep" label="☾" {...(sleeping === null ? { dimColor: true } : { variant: 'primary' as const })} onPress={flipSleep} />,
+        <Button
+          key="settings"
+          label={switches.autoContinue ? '⚙ автопродолжение' : '⚙'}
+          {...(switches.autoContinue ? {} : { dimColor: true })}
+          onPress={() => void openSettings()}
+        />,
+      ]
       // One centred row; on a narrow band the groups wrap onto centred lines.
       return (
         <Box
@@ -976,49 +1063,97 @@ export const register: Register = on => {
           {resumeBox}
           {queueBox}
           {spentBox}
-          {laterBox}
+          <Box key="later-row" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2} rowGap={1}>
+            {laterRow}
+          </Box>
           {hint}
         </Box>
       )
     }
 
-    // Gauges side by side, each a label over its bar; below them what the
-    // unattended modes did, a waiting continuation and the waiting messages,
-    // then the buttons on a row of their own, which the time picker and the
-    // switches take whole while they are open.
+    // Gauges side by side, however narrow the chat, and the buttons as pictures
+    // of one size in one row: beside the gauges where there is room, under them
+    // where there is not. The buttons keep their places; what one of them asks
+    // is a row of its own at the bottom.
     const fill = contextMeter(await read($, context), await read($, compactedTo))
     const meters = [...limitMeters(list, t), ...(fill === null ? [] : [fill])]
-    const isChoosing = (choice === null && picking) || setting
+    const isOneRow = meters.length > 0 && columns - TILES >= meters.length * METER
+    const room = isOneRow ? columns - TILES : columns
+    const abreast = Math.max(1, Math.min(meters.length, Math.floor(room / METER_LEAST)))
+    const share = Math.floor(100 / abreast) - (abreast > 1 ? 2 : 0)
+    const size = isNarrow ? 'caption' : 'footnote'
+    const gauges = meters.length === 0 ? [] : (
+      <Box key="meters" flexDirection="row" flexWrap="wrap" justifyContent="space-between" rowGap={1} width={isOneRow ? undefined : '100%'} flexGrow={1}>
+        {meters.map(meter => (
+          <Box key={`meter-${meter.key}`} flexDirection="column" width={`${share}%`}>
+            <Box flexDirection="row" justifyContent="space-between" columnGap={1} width="100%">
+              <Text size={size} wrap="truncate-end">
+                {meter.name}
+              </Text>
+              {meter.value === '' ? [] : <Text color={meter.color} size={size} tabular weight="bold">{meter.value}</Text>}
+            </Box>
+            <Svg
+              source={barOf(meter.percent, meter.color, Math.ceil((room * CELL_PX * share) / 100))}
+              alt={[meter.name, meter.value, meter.detail].filter(part => part !== '').join(', ')}
+              height={6}
+            />
+            {meter.detail === '' ? [] : <Text dimColor size={size} tabular wrap="truncate-end">{meter.detail}</Text>}
+          </Box>
+        ))}
+      </Box>
+    )
+
+    const waits = e.props.isWorking && !compacting
+    const tiles = (
+      <Box key="tiles" flexDirection="row" justifyContent="center" alignItems="center" columnGap={1} flexShrink={0}>
+        {fill === null
+          ? []
+          : tile(
+              'compact',
+              'compress',
+              'Сжать',
+              compacting ? 'Сжимаю разговор' : waits ? 'Сжать можно, когда Claude закончит' : 'Сжать разговор',
+              () => (compacting || waits ? undefined : void (confirming ? update($, isConfirming, () => false) : askToCompact())),
+              { isOn: compacting || (confirming && !waits), isOff: waits },
+            )}
+        {tile('later', 'later', laterLabel, items.length > 0 ? 'Отложить ещё одно сообщение' : 'Отложить сообщение', () => void (picking || choice !== null ? closePicker($) : openPicker()), {
+          isOn: picking || choice !== null,
+        })}
+        {hasLimits ? tile('spent-toggle', 'money', spentLabel, isSpentShown ? 'Скрыть расход' : 'Расход токенов', flipSpent, { color: 'success', isOn: isSpentShown }) : []}
+        {tile('sleep', 'moon', 'Я спать', sleeping === null ? 'Я спать: Claude работает один до утра' : 'Я вернулся: выключить ночной режим', flipSleep, {
+          ...(sleeping === null ? {} : { color: 'moon' }),
+          isOn: sleeping !== null,
+        })}
+        {tile(
+          'settings',
+          'gear',
+          'Настройки',
+          switches.autoContinue ? 'Настройки. Автопродолжение включено' : 'Настройки',
+          () => void (setting ? update($, isSetting, () => false) : openSettings()),
+          { ...(switches.autoContinue ? { color: 'suggestion' } : {}), isOn: setting || switches.autoContinue },
+        )}
+      </Box>
+    )
+    const question = asking ?? (fill !== null && (compacting || confirming) ? controls : [])
 
     return (
       <Box flexDirection="column" alignItems="center" rowGap={1} width="100%">
-        <Box flexDirection="row" flexWrap="wrap" justifyContent="center" columnGap={5} rowGap={1}>
-          {meters.map(meter => (
-            <Box key={`meter-${meter.key}`} flexDirection="column" alignItems="center" flexShrink={0}>
-              <Box flexDirection="row" alignItems="center" columnGap={2}>
-                <Text color={meter.color} tabular weight="bold">
-                  {meter.label}
-                </Text>
-                {meter.detail === '' ? [] : <Text dimColor tabular>{meter.detail}</Text>}
-              </Box>
-              <Svg
-                source={barOf(meter.percent, meter.color)}
-                alt={meter.detail === '' ? meter.label : `${meter.label}, ${meter.detail}`}
-                width={BAR_WIDTH}
-                height={4}
-              />
-            </Box>
-          ))}
+        <Box key="top" flexDirection={isOneRow ? 'row' : 'column'} alignItems="center" columnGap={4} rowGap={1} width="100%">
+          {gauges}
+          {tiles}
         </Box>
         {newsBox}
         {nightBox}
         {resumeBox}
         {queueBox}
         {spentBox}
-        <Box flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={3} rowGap={1}>
-          {fill === null || isChoosing ? [] : controls}
-          {laterBox}
-        </Box>
+        {question.length === 0 ? (
+          []
+        ) : (
+          <Box key="question" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={1} rowGap={1.6}>
+            {spaced(question)}
+          </Box>
+        )}
         {hint}
       </Box>
     )

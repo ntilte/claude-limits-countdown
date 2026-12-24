@@ -387,6 +387,8 @@ describe('compact button', () => {
 })
 
 describe('gauges on the desktop', () => {
+  const TILES = ['compact', 'later', 'spent-toggle', 'sleep', 'settings']
+
   test('each limit and the context is a label over a bar', async ($, on) => {
     world(on, LIMITS, {}, FILLED)
     composer(on)
@@ -395,23 +397,23 @@ describe('gauges on the desktop', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
     const texts = (await ui.findAll({ type: 'Text' })).map(text => text.text)
-    expect(texts.slice(0, 6)).toEqual(['Сессия 8%', '2 ч 54 мин', 'Неделя 5%', '3 д 5 ч', 'Контекст 12%', '120k из 1M'])
-    expect(await ui.findAll({ type: 'Svg' })).toHaveLength(3)
+    expect(texts.slice(0, 9)).toEqual(['Сессия', '8%', '2 ч 54 мин', 'Неделя', '5%', '3 д 5 ч', 'Контекст', '12%', '120k из 1M'])
+    expect(await ui.findAll({ type: 'Svg' })).toHaveLength(3 + 5)
     expect(await ui.find({ key: 'compact' })).toBeDefined()
     expect(await ui.find({ key: 'later' })).toBeDefined()
   })
 
-  test('the time picker takes the button row whole', async ($, on) => {
+  test('the time picker is a row of its own, the buttons keep their places', async ($, on) => {
     world(on, LIMITS, {}, FILLED)
     composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
     await ui.press({ key: 'later' })
-    expect(await ui.find({ key: 'compact' })).toBeUndefined()
     expect(await ui.find({ key: 'later-custom' })).toBeUndefined()
     expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после сброса')
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([
+      ...TILES,
       'later-30',
       'later-60',
       'later-120',
@@ -420,7 +422,40 @@ describe('gauges on the desktop', () => {
       'later-cancel',
     ])
 
+    // The button that asked closes it too, and another one takes its place.
+    await ui.press({ key: 'later' })
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(TILES)
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'compact' })
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'compact-yes', 'compact-no'])
+    await ui.press({ key: 'settings' })
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'set-continue', 'set-cap', 'set-done'])
+    await ui.press({ key: 'later' })
     await ui.press({ key: 'later-cancel' })
-    expect(await ui.find({ key: 'compact' })).toBeDefined()
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(TILES)
+  })
+
+  test('while Claude works the compact button stays, faint, and does nothing', async ($, on) => {
+    world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: 'desktop' })
+    await ui.press({ key: 'compact' })
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(TILES)
+    expect(await ui.find({ type: 'Text', text: 'Сжать можно, когда Claude закончит' })).toBeDefined()
+  })
+
+  test('the gauges stay abreast in a narrow chat, the buttons in one row under them', async ($, on) => {
+    world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    const look = async (bodyColumns: number) => {
+      const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns }, surface: 'desktop' })
+      const [top, meter, tiles] = await Promise.all(['top', 'meter-five_hour', 'tiles'].map(key => ui.find({ key })))
+      return [top?.props.flexDirection, meter?.props.width, tiles?.props.flexWrap]
+    }
+    expect(await look(30)).toEqual(['column', '31%', undefined])
+    expect(await look(50)).toEqual(['column', '31%', undefined])
+    expect(await look(82)).toEqual(['row', '31%', undefined])
   })
 })

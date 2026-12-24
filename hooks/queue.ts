@@ -201,13 +201,34 @@ async function claimed($: EngineInterface, { id, madeAt }: Later): Promise<boole
 
 // Called off by the person, one or all: another window with the same chat open
 // is not to send it either.
-export async function callOff($: EngineInterface, id?: number) {
+async function callOff($: EngineInterface, id?: number): Promise<Later[]> {
   let gone: Later[] = []
   await edit($, list => {
     gone = list.filter(each => id === undefined || each.id === id)
     return id === undefined ? [] : without(list, id)
   })
   for (const item of gone) await claimed($, item)
+  return gone
+}
+
+// What was called off is not lost: it goes back to the prompt box, after what is
+// being written there, a picture as the line that tells where it is kept.
+// Resolves to whether the box took it.
+export async function takeBack($: EngineInterface, id?: number): Promise<boolean> {
+  const texts: string[] = []
+  for (const { text, pictures } of await callOff($, id)) texts.push(await withPictures($, text, pictures))
+  if (texts.length === 0) return false
+
+  const text = texts.join('\n\n')
+  try {
+    const isEmpty = (await $.prompt.read()).text.trim() === ''
+    const { isFilled } = await $.prompt.fill(isEmpty ? { text } : { text: `\n\n${text}`, mode: 'append' })
+    if (isFilled) return true
+  } catch {
+    // no box to put it in
+  }
+  $.ui.log(`Отменённое сообщение, в поле ввода вернуть не получилось:\n${text}`)
+  return false
 }
 
 // A message went at `t`: the one waiting for it now waits for the reset after `t`.

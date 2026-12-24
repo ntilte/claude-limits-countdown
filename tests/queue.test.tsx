@@ -68,7 +68,7 @@ describe('send later', () => {
     )
 
     const entered = await $.prompt.submit({ text: 'Проверь сборку', origin: { kind: 'composer' }, wait: false })
-    expect(entered.drop).toBe('Отложено: отправлю через 1 ч 30 мин.')
+    expect(entered.drop).toBe('Всё в порядке, так и должно быть. Отложено: отправлю через 1 ч 30 мин.')
     expect(sent).toEqual([])
 
     await skip(91 * MIN)
@@ -108,6 +108,40 @@ describe('send later', () => {
     expect(sent).toEqual([])
     await skip(160 * MIN)
     expect(sent).toEqual(['Дальше'])
+  })
+
+  test('called off, the text goes back to the box, after what is written there', async ($, on) => {
+    world(on, LIMITS)
+    const { box, sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    for (const args of ['1ч Раз\nи ещё', '2ч Два', '3ч Три', '4ч Четыре']) await $.command.run({ command: 'later', args, ...TYPED })
+
+    await ui.press({ key: 'later-cancel-1' })
+    expect(box.text).toBe('Раз\nи ещё')
+    await ui.press({ key: 'later-cancel-2' })
+    expect(box.text).toBe('Раз\nи ещё\n\nДва')
+
+    box.text = ''
+    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отложенные сообщения отменены: 2. Текст вернул в поле ввода.')
+    expect(box.text).toBe('Три\n\nЧетыре')
+    expect(sent).toEqual([])
+  })
+
+  test('with no box to take it, the text called off is written in the chat', async ($, on) => {
+    world(on, LIMITS)
+    let written = ''
+    on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+    on('prompt.fill', () => ({ isFilled: false, text: '', cursor: 0 }))
+    on('ui.log', ($, e) => {
+      written = e.text
+      return { value: undefined }
+    })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await $.command.run({ command: 'later', args: '1ч Раз', ...TYPED })
+    await ui.press({ key: 'later-cancel-1' })
+    expect(written).toMatch(/\nРаз$/)
   })
 
   test('cancel drops it, "Сейчас" sends at once', async ($, on) => {
@@ -325,7 +359,7 @@ describe('several messages', () => {
     expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Раз»', 'Отправлю через 2 ч: «Три»'])
     expect((store['later:one'] as unknown[]).length).toBe(2)
 
-    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отложенные сообщения отменены: 2.')
+    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отложенные сообщения отменены: 2. Текст вернул в поле ввода.')
     expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual([])
     expect(store['later:one']).toBeUndefined()
   })
@@ -346,7 +380,7 @@ describe('several messages', () => {
     expect(sent).toEqual(['Скоро', 'Позже'])
   })
 
-  test('on the desktop the messages sit between the bars and the buttons', async ($, on) => {
+  test('on the desktop the messages sit under the bars and the buttons', async ($, on) => {
     world(on, LIMITS, {}, FILLED)
     composer(on)
     await $.session.start(START)
@@ -361,15 +395,15 @@ describe('several messages', () => {
     expect(list?.props.rowGap).toBe(1)
     expect(list?.props.alignItems).toBe('stretch')
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([
-      'later-now-1',
-      'later-cancel-1',
-      'later-now-2',
-      'later-cancel-2',
       'compact',
       'later',
       'spent-toggle',
       'sleep',
       'settings',
+      'later-now-1',
+      'later-cancel-1',
+      'later-now-2',
+      'later-cancel-2',
     ])
   })
 })
@@ -476,7 +510,7 @@ describe('once Claude is done', () => {
     expect((await ui.find({ key: NEXT }))?.text).toBe('следом')
     await ui.press({ key: NEXT })
     expect((await ui.find({ type: 'Text', text: /^Напиши/ }))?.text).toBe('Напиши сообщение — уйдёт следом')
-    expect((await say($, 'Второе')).drop).toBe('Отложено: уйдёт следом. Всего отложено: 2.')
+    expect((await say($, 'Второе')).drop).toBe('Всё в порядке, так и должно быть. Отложено: уйдёт следом. Всего отложено: 2.')
 
     expect(await rows()).toEqual(['Когда закончит: «Первое»', 'Следом: «Второе»'])
     expect(store['later:one']).toMatchObject([
@@ -793,7 +827,7 @@ describe('pictures', () => {
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-30' })
 
-    expect((await picture($, 'Поправь как тут', 2)).drop).toBe('Отложено: отправлю через 30 мин.')
+    expect((await picture($, 'Поправь как тут', 2)).drop).toBe('Всё в порядке, так и должно быть. Отложено: отправлю через 30 мин.')
     expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Поправь как тут + 2 скриншота»')
     await skip(31 * MIN)
     expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-2.png`)}\n${LINE(`${LATER}-3.png`)}`])
@@ -810,7 +844,7 @@ describe('pictures', () => {
     expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Поправь как тут»')
     expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeDefined()
 
-    expect((await picture($)).drop).toBe('Скриншот добавлен к отложенному сообщению.')
+    expect((await picture($)).drop).toMatch(/^Всё в порядке.* Скриншот добавлен к отложенному сообщению «.+ \+ скриншот», уйдут вместе: через .+\.$/)
     expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeUndefined()
     await skip(31 * MIN)
     expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-1.png`)}`])
@@ -867,7 +901,7 @@ describe('after Stop', () => {
     expect((await ui.find({ type: 'Text', text: /^Нажми Enter/ }))?.text).toBe('Нажми Enter — сообщение уйдёт через 1 ч')
     expect(await ui.find({ type: 'Text', text: /отправить сообщение нужно самому/ })).toBeDefined()
 
-    expect((await say($, box.text)).drop).toBe('Отложено: отправлю через 1 ч.')
+    expect((await say($, box.text)).drop).toBe('Всё в порядке, так и должно быть. Отложено: отправлю через 1 ч.')
     expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
     await skip(61 * MIN)
     expect(sent).toEqual(['Собери обложку'])

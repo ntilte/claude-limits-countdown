@@ -152,8 +152,8 @@ export function composer(on: On, draft = '') {
   const sent: string[] = []
   on('prompt.read', () => ({ value: { text: box.text, cursor: box.text.length } }))
   on('prompt.fill', ($, e) => {
-    box.text = e.text
-    return { isFilled: true, text: e.text, cursor: e.text.length }
+    box.text = e.mode === 'append' ? box.text + e.text : e.text
+    return { isFilled: true, text: box.text, cursor: box.text.length }
   })
   on('prompt.submit', ($, e) => {
     sent.push(e.text)

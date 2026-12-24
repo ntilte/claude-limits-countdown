@@ -36,17 +36,16 @@ const QUESTION = {
 }
 
 describe('switches', () => {
-  test('the ⚙ opens them in place of the buttons; each is kept for the session', async ($, on) => {
+  test('the ⚙ opens them under the buttons; each is kept for the session', async ($, on) => {
     const { store } = world(on, LIMITS, {}, FILLED)
     composer(on)
     await $.session.start(START)
     await $.session.measure({ context: FILLED, rateLimits: LIMITS, changed: ['context'] })
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙')
+    expect((await ui.find({ key: 'settings' }))?.props.variant).toBeUndefined()
     await ui.press({ key: 'settings' })
-    expect(await ui.find({ key: 'compact' })).toBeUndefined()
-    expect((await ui.findAll({ type: 'Button' })).map(button => button.text)).toEqual([
+    expect((await ui.findAll({ type: 'Button' })).slice(5).map(button => button.text)).toEqual([
       '○ Продолжать после лимита',
       'Потолок недели: нет',
       'Готово',
@@ -65,8 +64,8 @@ describe('switches', () => {
     })
 
     await ui.press({ key: 'set-done' })
-    expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙ автопродолжение')
-    expect(await ui.find({ key: 'compact' })).toBeDefined()
+    expect((await ui.find({ key: 'settings' }))?.props.variant).toBe('primary')
+    expect(await ui.find({ key: 'set-done' })).toBeUndefined()
   })
 
   test('they outlive a restart', async ($, on) => {
@@ -267,11 +266,9 @@ describe('«Я спать»', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾')
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     await ui.press({ key: 'sleep' })
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾')
     expect(await ui.find({ type: 'Text', text: /^Ночь: после лимита продолжу сам/ })).toBeDefined()
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
     expect(store['mode:one']).toMatchObject({ away: { since: NOW } })
@@ -317,7 +314,7 @@ describe('«Я спать»', () => {
 
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-120' })
-    expect((await say($, 'Проверь сборку')).drop).toMatch(/^Отложено/)
+    expect((await say($, 'Проверь сборку')).drop).toMatch(/Отложено/)
     await $.prompt.submit({ text: '/later 2ч Ещё', command: { name: 'later', args: '2ч Ещё' }, origin: { kind: 'composer' }, wait: false })
     await $.prompt.submit({ text: 'Рендер готов', origin: { kind: 'task-notification' }, wait: false })
     await $.session.stop({ isTurnRunning: true, source: 'user' })

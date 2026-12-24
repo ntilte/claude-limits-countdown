@@ -118,14 +118,16 @@ describe('the spending on the screen', () => {
     expect(await lines()).toContain('Похоже, лимит изменился: сессия в 1,9 раза больше обычного')
     await ui.press({ key: 'spent-toggle' })
     expect(await lines()).toEqual(expect.arrayContaining([
-      'Сессия: потрачено примерно 18 млн токенов, осталось 42 млн',
-      'Лимит сессии: в 1,9 раза больше обычного (сейчас весь ≈ 60 $; прошлые: 34, 29, 31 $)',
+      'лимит в 1,9 раза больше обычного',
+      'ушло ≈ 18\u00a0млн токенов, осталось 42\u00a0млн',
+      'весь ≈ 60 $, обычно 31 $',
     ]))
+    expect((await ui.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toContain('Весь лимит по порядку: 34, 29, 31, 60 $')
     await ui.press({ key: 'spent-seen' })
     expect((await lines()).some(line => line.startsWith('Похоже'))).toBe(false)
     expect((store.spent as Spent[])[0]).toMatchObject({ told: 'more' })
     await ui.press({ key: 'spent-toggle' })
-    expect((await lines()).some(line => line.startsWith('Сессия: потрачено'))).toBe(false)
+    expect((await lines()).some(line => line.startsWith('ушло'))).toBe(false)
   })
 
   test('with nothing counted yet it says so', async ($, on) => {
