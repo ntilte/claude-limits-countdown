@@ -75,7 +75,7 @@ describe('switches', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
     expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙ автопродолжение')
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('✓ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
   })
 })
 
@@ -222,16 +222,17 @@ describe('«Я спать»', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     await ui.press({ key: 'sleep' })
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('✓ Я спать')
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
+    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾')
     expect(await ui.find({ type: 'Text', text: /^Ночь: после лимита продолжу сам/ })).toBeDefined()
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
     expect(store['mode:one']).toMatchObject({ away: { since: NOW } })
 
     await ui.press({ key: 'sleep' })
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE), expect.stringMatching(DAY_NOTE)])
     expect(store['mode:one']).toMatchObject({ away: null })
   })
@@ -250,13 +251,13 @@ describe('«Я спать»', () => {
     expect((await ui.find({ type: 'Text', text: /^Ещё/ }))?.text).toBe('Ещё 1 ч можно дописывать задания, потом твоё сообщение выключит режим.')
     await skip(36 * MIN)
     await say($, 'И поищи звуки')
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('✓ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
 
     await skip(25 * MIN)
     expect(await ui.find({ type: 'Text', text: 'Выключится само, когда напишешь.' })).toBeDefined()
     expect(told()).toHaveLength(1)
     await say($, 'Доброе утро')
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     expect(told()[1]).toMatch(DAY_NOTE)
     expect(toasts).toHaveLength(1)
   })
@@ -266,7 +267,7 @@ describe('«Я спать»', () => {
     composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    const isAsleep = async () => (await ui.find({ key: 'sleep' }))?.text === '✓ Я спать'
+    const isAsleep = async () => (await ui.find({ key: 'sleep' }))?.props.variant === 'primary'
     await skip(120 * MIN)
 
     await ui.press({ key: 'later' })
@@ -397,10 +398,10 @@ describe('«Я спать»', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('✓ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
     expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 продолжение, Claude написал ГОТОВО')
     await say($, 'Привет')
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('☾ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     expect(told()).toEqual([expect.stringMatching(DAY_NOTE)])
   })
 })
@@ -539,7 +540,7 @@ describe('/clear', () => {
 
     await $.session.load({ messages: [] })
     expect(store['later:one']).toHaveLength(1)
-    expect((await ui.find({ key: 'sleep' }))?.text).toBe('✓ Я спать')
+    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
     expect(told()).toHaveLength(1)
   })
 })

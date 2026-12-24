@@ -9,13 +9,13 @@
    Когда закончит: «Проверь звук»                   [Сейчас] [Отменить]
    Отправлю через 2 ч: «Запусти тесты»              [Сейчас] [Отменить]
 
-                    [Сжать]  [Отложить ещё]  [☾ Я спать]  [⚙]
+                    [Сжать]  [Отложить ещё]  [☾]  [⚙]
 ```
 
 - **Лимиты.** Время до сброса окна сессии (5 ч) и недели. От 75% цвет жёлтый, от 90% красный. Все открытые сессии показывают одни и те же свежие цифры. Когда лимит на исходе (сессия от 80%, неделя от 90%), об этом узнаёт и сам Claude: не начинает большое и предупреждает тебя.
 - **Контекст.** Сколько занято окна. Кнопка «Сжать» запускает `/compact` после подтверждения.
 - **Отложенные сообщения.** Напиши сообщение, нажми «Отложить» и выбери: «когда закончит», 30 мин, 1 ч, 2 ч, «после сброса» или своё время («другое»: `90`, `2ч`, `1ч30м`). Можно отложить несколько подряд.
-- **«Я спать».** Одно нажатие перед сном: Claude работает сам, пережидает лимиты и собирает вопросы к утру.
+- **«Я спать»** (кнопка ☾). Одно нажатие перед сном: Claude работает сам, пережидает лимиты и собирает вопросы к утру.
 
 ## Отложенные сообщения
 
@@ -30,7 +30,7 @@
 
 ## «Я спать»
 
-Действует только в том чате, где нажато.
+Включается кнопкой ☾ и действует только в том чате, где нажато. Пока режим включён, кнопка подсвечена.
 
 - **Лимит.** Мод ждёт сброса и через минуту после него просит продолжить. При временной ошибке API пробует снова через 5 минут.
 - **Вопросы.** Claude решает сам, а вопросы собирает в конце под заголовком «Вопросы на потом». Правила проекта остаются в силе: на что нужно твоё согласие, то он записывает вопросом.
@@ -73,4 +73,4 @@ claude plugin validate .
 
 ---
 
-**English.** A Claude Code mod with a Russian UI: time left until the session and weekly limits reset, context fill with a compact button, and a queue of messages to send later (at a time, once Claude is done, after the next reset or the ones after it). One press of «Я спать» ("I'm off to bed") leaves Claude working alone: it waits limits out, collects its questions for the morning, answers permission requests with a no and is nudged on until it writes ГОТОВО. Claude is told when a limit is running out. Install with `/plugin install limits-countdown --marketplace ntilte/claude-limits-countdown`.
+**English.** A Claude Code mod with a Russian UI: time left until the session and weekly limits reset, context fill with a compact button, and a queue of messages to send later (at a time, once Claude is done, after the next reset or the ones after it). One press of ☾ ("I'm off to bed") leaves Claude working alone: it waits limits out, collects its questions for the morning, answers permission requests with a no and is nudged on until it writes ГОТОВО. Claude is told when a limit is running out. Install with `/plugin install limits-countdown --marketplace ntilte/claude-limits-countdown`.

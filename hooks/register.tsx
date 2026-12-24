@@ -663,7 +663,7 @@ export const register: Register = on => {
                 />,
                 <Button
                   key="sleep"
-                  label={sleeping === null ? '☾ Я спать' : '✓ Я спать'}
+                  label="☾"
                   {...(sleeping === null ? { dimColor: true } : { variant: 'primary' as const })}
                   onPress={() => (sleeping === null ? fallAsleep($) : wakeUp($))}
                 />,
