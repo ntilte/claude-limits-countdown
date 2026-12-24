@@ -367,6 +367,7 @@ describe('several messages', () => {
       'later-cancel-2',
       'compact',
       'later',
+      'spent-toggle',
       'sleep',
       'settings',
     ])

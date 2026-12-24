@@ -8,6 +8,8 @@ import {
   contextMeter,
   describeContext,
   describeLimits,
+  formatMany,
+  formatRatio,
   formatIn,
   formatLeft,
   limitMeters,
@@ -67,6 +69,22 @@ import {
   sendDue,
   whenOf,
 } from './queue'
+import {
+  forgetCost,
+  isUntold,
+  isUsual,
+  noteCost,
+  noteSeen,
+  noteTokens,
+  ratioOf,
+  saveSpent,
+  sizeOf,
+  sizesBefore,
+  startCost,
+  tokensOf,
+  usualOf,
+  windowOf,
+} from './spend'
 import { LATE_MS, MIN_MS, NO_SETTINGS, NO_WORK, SETTLING_MS, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
@@ -89,6 +107,8 @@ const away = atom({ plugin: 'limits-countdown', key: 'away' } as const, null)
 const work = atom({ plugin: 'limits-countdown', key: 'work' } as const, NO_WORK)
 const resume = atom({ plugin: 'limits-countdown', key: 'resume' } as const, null)
 const night = atom({ plugin: 'limits-countdown', key: 'night' } as const, null)
+const spent = atom({ plugin: 'limits-countdown', key: 'spent' } as const, [])
+const isShowingSpent = atom({ plugin: 'limits-countdown', key: 'isShowingSpent' } as const, false)
 const isShowingQuestions = atom({ plugin: 'limits-countdown', key: 'isShowingQuestions' } as const, false)
 
 const STORED = 'reading'
@@ -257,6 +277,7 @@ async function tick($: EngineInterface) {
   await showContext($, plainContext(usage.context))
   if (hasNewWindow(own, await read($, limits))) await share($, { at: t, limits: own })
 
+  await saveSpent($, own, t)
   await resolveChain($, t)
   // A continuation first: it steps aside for a message of the queue due now.
   await resumeDue($)
@@ -264,12 +285,15 @@ async function tick($: EngineInterface) {
   await sendDue($)
 }
 
+const LIMIT_NAME: Record<string, string | undefined> = { five_hour: 'сессия', seven_day: 'неделя' }
+const dollars = (usd: number) => (usd < 10 ? usd.toFixed(1).replace('.', ',') : String(Math.round(usd)))
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const t = await $.clock.now()
     await begin($, t)
+    await startCost($)
 
     $.clock.every(TICK_MS, () => void tick($))
     await restoreQueue($, t)
@@ -288,6 +312,7 @@ export const register: Register = on => {
       if (result.skip !== undefined) return result
       const t = await $.clock.now()
       await begin($, t)
+      await forgetCost($)
       await restoreQueue($, t)
       await restoreMode($, t)
       return result
@@ -316,8 +341,16 @@ export const register: Register = on => {
     }
 
     if (e.changed.includes('context')) await showContext($, plainContext(e.context))
+    if (e.changed.includes('cost') && e.cost !== undefined) await noteCost($, e.cost.usd)
 
     return next(e)
+  })
+
+  // Every response, the helpers' too.
+  on('turn.step', async function* ($, e, next) {
+    const result = yield* next(e)
+    if (result.usage !== null) await noteTokens($, result.usage)
+    return result
   })
 
   // Every compaction of the main conversation: the button's /compact, one
@@ -696,6 +729,62 @@ export const register: Register = on => {
         </Box>
       )
 
+    // What of the limits is gone, in tokens, and whether they are of the usual size.
+    const account = await read($, spent)
+    const windows = (['five_hour', 'seven_day'] as const).flatMap(kind => windowOf(account, list, kind) ?? [])
+    const news = windows.filter(window => isUntold(account, window))
+    const newsBox =
+      news.length === 0 ? (
+        []
+      ) : (
+        <Box key="spent-news" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2} rowGap={1}>
+          <Text color="warning" weight="bold">
+            {`Похоже, лимит изменился: ${news.map(window => `${LIMIT_NAME[window.kind]} ${formatRatio(ratioOf(account, window) ?? 1)}`).join(', ')}`}
+          </Text>
+          <Button key="spent-seen" label="Понятно" dimColor onPress={() => void noteSeen($, list)} />
+        </Box>
+      )
+    const isSpentShown = await read($, isShowingSpent)
+    const hasLimits = list.some(({ kind }) => LIMIT_NAME[kind] !== undefined)
+    const spentLines = windows.flatMap(window => {
+      const tokens = tokensOf(window)
+      const name = capitalized(LIMIT_NAME[window.kind] ?? '')
+      return tokens === null ? [] : [`${name}: потрачено примерно ${formatMany(tokens.gone)} токенов, осталось ${formatMany(tokens.left)}`]
+    })
+    const sizeLines = windows.flatMap(window => {
+      const size = sizeOf(window)
+      const usual = usualOf(account, window)
+      const ratio = ratioOf(account, window)
+      const name = `Лимит ${window.kind === 'five_hour' ? 'сессии' : 'недели'}`
+      if (size === null) return []
+      const past = sizesBefore(account, window).slice(0, 6).reverse().map(dollars)
+      const row = past.length === 0 ? '' : `; прошлые: ${past.join(', ')} $`
+      const verdict = ratio === null || usual === null ? 'сравню, когда накоплю прошлые' : isUsual(ratio) ? 'как обычно' : formatRatio(ratio)
+      return [`${name}: ${verdict} (сейчас весь ≈ ${dollars(size)} $${row})`]
+    })
+    const reread = Math.round((1 - (windows.flatMap(window => tokensOf(window)?.fresh ?? [])[0] ?? 1)) * 100)
+    const spentBox =
+      !isSpentShown || !hasLimits ? (
+        []
+      ) : (
+        <Box key="spent" flexDirection="column" alignItems="center" rowGap={1} width="100%">
+          {spentLines.length === 0 ? (
+            <Text key="spent-none" dimColor>
+              Начал считать. Цифры появятся, когда Claude немного поработает.
+            </Text>
+          ) : (
+            [...spentLines, ...sizeLines].map((line, i) => (
+              <Text key={`spent-${i}`} tabular weight="bold">
+                {line}
+              </Text>
+            ))
+          )}
+          <Text key="spent-hint" dimColor>
+            {`Считаю чаты Claude Code на этом компьютере. ${reread < 50 ? 'Лимит' : `${reread}% токенов — дешёвое повторное чтение разговора, поэтому лимит`} сравниваю в долларах по ценам API. С подписки их не берут.`}
+          </Text>
+        </Box>
+      )
+
     const toggle = (key: string, isOn: boolean, label: string, flip: () => Promise<void>) => (
       <Button key={key} label={`${isOn ? '✓' : '○'} ${label}`} {...(isOn ? { variant: 'primary' as const } : { dimColor: true })} onPress={flip} />
     )
@@ -760,6 +849,16 @@ export const register: Register = on => {
                   dimColor
                   onPress={() => void openPicker()}
                 />,
+                ...(hasLimits
+                  ? [
+                      <Button
+                        key="spent-toggle"
+                        label={isSpentShown ? 'Скрыть расход' : 'Расход'}
+                        dimColor
+                        onPress={() => update($, isShowingSpent, shown => !shown)}
+                      />,
+                    ]
+                  : []),
                 <Button
                   key="sleep"
                   label="☾"
@@ -872,9 +971,11 @@ export const register: Register = on => {
               {setting ? [] : controls}
             </Box>
           )}
+          {newsBox}
           {nightBox}
           {resumeBox}
           {queueBox}
+          {spentBox}
           {laterBox}
           {hint}
         </Box>
@@ -909,9 +1010,11 @@ export const register: Register = on => {
             </Box>
           ))}
         </Box>
+        {newsBox}
         {nightBox}
         {resumeBox}
         {queueBox}
+        {spentBox}
         <Box flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={3} rowGap={1}>
           {fill === null || isChoosing ? [] : controls}
           {laterBox}

@@ -4,6 +4,23 @@ export type Context = { tokens?: number; window: number; percent?: number }
 // shares the newest through the store. `others`: the newest of the other
 // accounts used on this computer.
 export type Reading = { at: number; limits: Limit[]; others?: Reading[] }
+// What the sessions of this computer spent in one window of a limit, while it
+// went from `from` to `to` percent: dollars at the API's prices, tokens, and how
+// many of those were new rather than read again from the cache. `week`: when
+// the account's week resets, which tells its windows from another account's.
+// `told`: the person knows that the limit is more or less than usual.
+export type Spent = {
+  kind: string
+  resetsAt: number
+  week: number
+  from: number
+  to: number
+  usd: number
+  tokens: number
+  fresh: number
+  told?: 'more' | 'less'
+}
+export type Unsaved = { usd: number; tokens: number; fresh: number }
 // A message held back: sent as the person's own once `dueAt` has come.
 // `isHeld` marks one whose time passed while the session was not running,
 // or that failed to go: it waits for the person's word instead of going out
@@ -75,6 +92,12 @@ declare module 'claude-code' {
       limits: Limit[]
       limitsAt: number
       now: number
+      // The session's cost as last heard, what of it is not in the store yet, and
+      // what the store holds.
+      costSeen: number | null
+      unsaved: Unsaved
+      spent: Spent[]
+      isShowingSpent: boolean
       context: Context | null
       compactedTo: number | null
       isConfirming: boolean
