@@ -123,7 +123,12 @@ describe('the spending on the screen', () => {
       'лимит ×1,9',
       'Весь лимит ≈ 60 $ по ценам API',
       'Обычно ≈ 31 $',
-      '97% токенов — дешёвое повторное чтение',
+      'Чистые за сессию',
+      '≈\u00a0600\u00a0тыс.',
+      '3%',
+      'Повторные за сессию',
+      '≈\u00a017\u00a0млн',
+      '97%',
     ]))
     expect((await ui.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toContain('Весь лимит по порядку: 34 $, 29 $, 31 $, 60 $')
     await ui.press({ key: 'spent-seen' })
@@ -146,12 +151,27 @@ describe('the spending on the screen', () => {
     expect((await ui.findAll({ type: 'Svg' })).some(svg => /^Весь лимит/.test(String(svg.props.alt)))).toBe(false)
   })
 
-  test('the terminal says it in a line for each limit', async ($, on) => {
+  test('tells new tokens from the ones read over again, of the week and the session', async ($, on) => {
+    world(on, at(40, 30) as SessionRateLimit[], {
+      spent: [present(60, 40, { tokens: 50e6, fresh: 2e6 }), present(500, 30, { kind: 'seven_day', resetsAt: WEEK_RESET, tokens: 800e6, fresh: 40e6 })],
+    })
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'spent-toggle' })
+    const lines = (await ui.findAll({ type: 'Text' })).map(({ text }) => text)
+    expect(lines.slice(lines.indexOf('Чистые за неделю'))).toEqual([
+      'Чистые за неделю', '≈\u00a040\u00a0млн', '5%', 'за сессию 2\u00a0млн', 'Новое для Claude', 'Что прочитал и написал',
+      'Повторные за неделю', '≈\u00a0760\u00a0млн', '95%', 'за сессию 48\u00a0млн', 'Claude перечитывает чат', 'Раз в 10 дешевле чистых',
+    ])
+  })
+
+  test('the terminal says it in a line for each limit and one for the kinds', async ($, on) => {
     world(on, at(40) as SessionRateLimit[], { spent: [present(33, 40), ...USUAL] })
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     await ui.press({ key: 'spent-toggle' })
     expect(await ui.find({ type: 'Text', text: 'Токены за сессию: ≈\u00a013\u00a0млн, осталось 20\u00a0млн, обычно ≈ 31 $' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Чистые за сессию: ≈\u00a0528\u00a0тыс. (4%), повторные за сессию: ≈\u00a013\u00a0млн (96%)' })).toBeDefined()
   })
 
   test('with nothing counted yet it says so', async ($, on) => {

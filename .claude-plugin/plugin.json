@@ -1,6 +1,6 @@
 {
   "name": "limits-countdown",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Claude limits above the prompt, messages sent later and a night mode. Лимиты Claude над полем ввода, отложенные сообщения и ночной режим.",
   "author": {
     "name": "ntilte"

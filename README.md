@@ -63,13 +63,14 @@ Write a message, press the clock and pick when it goes: once Claude is done, in 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/spent-dark.png">
-  <img src="docs/spent-light.png" width="440" alt="Tokens spent in the session and the week">
+  <img src="docs/spent-light.png" width="440" alt="Tokens spent in the session and the week, new and re-read">
 </picture>
 
 Anthropic does not publish the size of a limit, only the percentage used. The mod adds up what all Claude Code chats on this computer spend and divides it by how far the percentage moved.
 
+- New tokens are what Claude read for the first time and wrote. Re-read ones are the conversation, which it reads again at every step. After a long break the whole conversation counts as new once.
 - The columns are the sizes of past limits, the coloured one is the present limit. Hover over a card for details.
-- Sizes are compared in dollars at API prices, because most tokens are cheap re-reads of the conversation. You are not charged this money.
+- Sizes are compared in dollars at API prices, because a re-read token costs about a tenth of a new one. You are not charged this money.
 - Comparing starts after three sessions or one week. A change of about 1.5 times is reported on its own.
 - Claude on the web, on a phone or on another computer spends the same limit unseen, so the limit then looks smaller than it is.
 

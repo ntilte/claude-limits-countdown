@@ -81,7 +81,7 @@ import {
   startCost,
   windowOf,
 } from './spend'
-import { chartOf, LIMIT_NAME, NOTHING_YET, spentCards, spentLine } from './spent-panel'
+import { chartOf, kindCards, kindLine, LIMIT_NAME, NOTHING_YET, spentCards, spentLine } from './spent-panel'
 import { LATE_MS, MIN_MS, NO_SETTINGS, NO_WORK, SETTLING_MS, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
@@ -865,6 +865,8 @@ export const register: Register = on => {
     const isSpentShown = await read($, isShowingSpent)
     const hasLimits = list.some(({ kind }) => LIMIT_NAME[kind] !== undefined)
     const cards = spentCards(account, list)
+    const kinds = kindCards(account, list)
+    const brief = columns < NARROWEST ? 1 : 0
     const spentBox =
       !isSpentShown || !hasLimits ? (
         []
@@ -875,41 +877,51 @@ export const register: Register = on => {
       ) : Svg === undefined ? (
         <Box key="spent" flexDirection="column" alignItems="center" width="100%">
           {cards.map(card => (
-            <Text key={`spent-${card.kind}`} color={card.change === null ? undefined : 'warning'} tabular>
+            <Text key={`spent-${card.key}`} color={card.change === null ? undefined : 'warning'} tabular>
               {spentLine(card)}
             </Text>
           ))}
+          <Text key="spent-kinds" tabular>
+            {kindLine(kinds)}
+          </Text>
         </Box>
       ) : (
-        <Box key="spent" flexDirection="row" justifyContent="space-between" alignItems="stretch" width="100%">
-          {cards.map((card, i) => (
-            <Box key={`spent-${card.kind}`} flexDirection="column" borderStyle="round" width={cards.length === 1 ? '100%' : '49%'}>
-              <Text dimColor size="caption" wrap="truncate-end">{`${columns < NARROWEST ? 'За' : 'Токены за'} ${card.span}`}</Text>
-              <Box flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={1}>
-                <Text size="body" tabular weight="bold">{card.gone}</Text>
-                {card.sizes.length === 0 ? [] : <Svg {...chartOf(card, isNarrow ? 4 : 7)} />}
-              </Box>
-              <Box flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={1}>
-                <Text dimColor size="caption" tabular>{card.left}</Text>
-                {card.change === null ? [] : <Text color="warning" size="caption" tabular weight="bold">{card.change}</Text>}
-              </Box>
-              <Box
-                position="absolute"
-                bottom={0}
-                minWidth="100%"
-                {...(i === 0 ? { left: 0 } : { right: 0 })}
-                display="none"
-                hover={{ display: 'flex' }}
-                flexDirection="column"
-                borderStyle="round"
-                backgroundColor="userMessageBackground"
-              >
-                {card.details.map((line, n) => (
-                  <Text key={`detail-${n}`} size="caption" tabular wrap="truncate-end" {...(n === 0 ? { weight: 'bold' as const } : { dimColor: true })}>
-                    {line}
-                  </Text>
-                ))}
-              </Box>
+        <Box key="spent" flexDirection="column" rowGap={0.5} width="100%">
+          {[cards, kinds].map((row, n) => (
+            <Box key={`spent-row-${n}`} flexDirection="row" justifyContent="space-between" alignItems="stretch" width="100%">
+              {row.map((card, i) => (
+                <Box key={`spent-${card.key}`} flexDirection="column" borderStyle="round" width={row.length === 1 ? '100%' : '49%'}>
+                  <Text dimColor size="caption" wrap="truncate-end">{card.titles[brief]}</Text>
+                  <Box flexDirection="row" justifyContent="space-between" alignItems="center" columnGap={1}>
+                    <Text size="body" tabular weight="bold">{card.gone}</Text>
+                    {card.share === undefined ? [] : <Text dimColor size="caption" tabular>{`${card.share}%`}</Text>}
+                    {card.sizes.length === 0 ? [] : <Svg {...chartOf(card, isNarrow ? 4 : 7)} />}
+                  </Box>
+                  <Box flexDirection="row" flexWrap="wrap" justifyContent="space-between" columnGap={1}>
+                    {card.notes[brief] === '' ? [] : <Text dimColor size="caption" tabular>{card.notes[brief]}</Text>}
+                    {card.change === null ? [] : <Text color="warning" size="caption" tabular weight="bold">{card.change}</Text>}
+                  </Box>
+                  <Box
+                    position="absolute"
+                    top={0}
+                    bottom={0}
+                    minWidth="100%"
+                    {...(i === 0 ? { left: 0 } : { right: 0 })}
+                    display="none"
+                    hover={{ display: 'flex' }}
+                    flexDirection="column"
+                    justifyContent="center"
+                    borderStyle="round"
+                    backgroundColor="userMessageBackground"
+                  >
+                    {card.details.map((line, n) => (
+                      <Text key={`detail-${n}`} size="caption" tabular wrap="truncate-end" {...(n === 0 ? { weight: 'bold' as const } : { dimColor: true })}>
+                        {line}
+                      </Text>
+                    ))}
+                  </Box>
+                </Box>
+              ))}
             </Box>
           ))}
         </Box>
