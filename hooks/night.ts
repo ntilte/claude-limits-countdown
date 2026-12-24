@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Away, ModeSettings, Night, Resume, Work } from '../types'
 import { isNews, nearLimits, nextReset, overCap, plain, spentUntil, warnedOf } from './limits'
-import { DAY_NOTE, NIGHT_NOTE, NUDGE, nearNote, questionsNote, tell } from './notes'
+import { DAY_NOTE, NIGHT_NOTE, NO_MORE_ALONE, NUDGE, nearNote, questionsNote, tell } from './notes'
 import { mergeQuestions, questionsOf } from './questions'
 import { AFTER_RESET_MS, LATE_MS, MIN_MS, NO_SETTINGS, NO_STREAK, NO_WORK, PENDING, PRESSED, SETTLING_MS, sessionKey } from './state'
 
@@ -124,6 +124,10 @@ export async function restoreMode($: EngineInterface, t: number) {
     if (waiting !== null && waiting.at >= t - LATE_MS) await update($, resume, () => waiting)
     else if (waiting !== null) {
       await update($, night, n => ({ ...(n ?? FRESH_NIGHT(t)), stop: 'Продолжение не состоялось: приложение было закрыто.' }))
+      await saveMode($)
+    }
+    if ((s as { autonomous?: unknown } | null | undefined)?.autonomous === true) {
+      await tell($, NO_MORE_ALONE)
       await saveMode($)
     }
   } catch {

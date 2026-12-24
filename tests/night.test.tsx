@@ -433,6 +433,15 @@ describe('«Я спать»', () => {
     expect(await ui.find({ type: 'Text', text: /^Этот чат спрашивает разрешения/ })).toBeDefined()
   })
 
+  test('a session 0.10 left autonomous is told once that it is not', async ($, on) => {
+    const { store, told } = world(on, LIMITS, { 'mode:one': { settings: { autoContinue: true, autonomous: true, weekCap: null }, resume: null, night: null } })
+    composer(on)
+    await $.session.start(START)
+    expect(told()).toEqual([expect.stringMatching(/автономный режим выключен/)])
+    expect(store['mode:one']).toMatchObject({ settings: { autoContinue: true, weekCap: null }, away: null })
+    expect(JSON.stringify(store)).not.toMatch(/autonomous/)
+  })
+
   test('Claude stopping of itself with the limit spent goes on after the reset', async ($, on) => {
     const { skip } = world(on, SPENT_SESSION, modes({ away: ASLEEP }))
     const { sent } = composer(on)
