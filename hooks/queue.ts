@@ -5,6 +5,7 @@ import type { Armed, Later, Limit, Work } from '../types'
 import { formatIn } from './format'
 import { nextReset, spentUntil } from './limits'
 import { noteSent } from './night'
+import { withPictures } from './pictures'
 import { AFTER_RESET_MS, NO_WORK, PENDING, PRESSED, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
@@ -28,7 +29,7 @@ export const inOrder = (list: readonly Later[]) => [...list].sort((a, b) => rank
 
 function itemOf(value: unknown, id: number): Later | null {
   if (typeof value !== 'object' || value === null) return null
-  const { text, dueAt, isHeld, isReset, waitsFor, after, isNext } = value as Later
+  const { text, dueAt, isHeld, isReset, waitsFor, after, isNext, pictures } = value as Later
   if (typeof text !== 'string' || typeof dueAt !== 'number') return null
   return {
     id,
@@ -39,6 +40,7 @@ function itemOf(value: unknown, id: number): Later | null {
     ...(typeof waitsFor === 'number' ? { waitsFor } : {}),
     ...(typeof after === 'number' ? { after } : {}),
     ...(isNext ? { isNext: true } : {}),
+    ...(Array.isArray(pictures) ? { pictures: pictures.filter(path => typeof path === 'string') } : {}),
   }
 }
 
@@ -90,7 +92,7 @@ export async function closePicker($: EngineInterface) {
 
 // The last message waiting for a reset: the next one waits for the reset after it.
 function tailOf(list: readonly Later[]): Later | undefined {
-  return list.filter(item => item.isReset).reduce<Later | undefined>((last, item) => (last === undefined || item.id > last.id ? item : last), undefined)
+  return list.filter(item => item.isReset && !item.isHeld).reduce<Later | undefined>((last, item) => (last === undefined || item.id > last.id ? item : last), undefined)
 }
 
 // Which reset a message waits for, counted from now: 1 for the next one.
@@ -136,14 +138,14 @@ function itemFor(list: readonly Later[], text: string, choice: Armed, t: number,
 
 // One more message waits; resolves to it and how many wait now, or null when
 // its reset is not known.
-export async function add($: EngineInterface, text: string, choice: Armed): Promise<{ item: Later; count: number } | null> {
+export async function add($: EngineInterface, text: string, choice: Armed, pictures: string[] = []): Promise<{ item: Later; count: number } | null> {
   const t = await $.clock.now()
   const readings = await read($, limits)
   const made: { item?: Later } = {}
   const list = await edit($, list => {
     const shape = itemFor(list, text, choice, t, readings)
     if (shape === null) return [...list]
-    made.item = { id: nextId(list), ...shape }
+    made.item = { id: nextId(list), ...shape, ...(pictures.length > 0 ? { pictures } : {}) }
     return [...list, made.item]
   })
   await closePicker($)
@@ -184,6 +186,7 @@ export function without(list: readonly Later[], id: number): Later[] {
     .map(each => {
       if (each.waitsFor !== id) return each
       const heir = omit(each, 'waitsFor')
+      if (gone.isHeld) return { ...heir, after: gone.dueAt }
       if (gone.waitsFor !== undefined) return { ...heir, waitsFor: gone.waitsFor }
       if (gone.after !== undefined) return { ...heir, after: gone.after }
       return { ...heir, dueAt: gone.dueAt }
@@ -244,13 +247,23 @@ export async function nextDue($: EngineInterface, t: number) {
 // A message that could not go waits for the person's word.
 const heldOf = (item: Later): Later => ({ ...omit(omit(omit(item, 'waitsFor'), 'after'), 'isNext'), isHeld: true })
 
+// Its time went by unsent: whoever waits behind it waits for the reset after that.
+export const hold = (list: readonly Later[], id: number): Later[] =>
+  list.map(each => {
+    if (each.id === id) return heldOf(each)
+    if (each.waitsFor !== id) return each
+    return { ...omit(each, 'waitsFor'), after: list.find(gone => gone.id === id)?.dueAt ?? 0 }
+  })
+
 // How many are on their way: the clock starts none beside another, a press may.
 let sendings = 0
 
 // Sends the soonest message whose time has come, one a call, so that each
 // is a turn of its own; `id` sends that one now, whatever its time.
 export async function sendDue($: EngineInterface, id?: number) {
-  if (id === undefined && sendings > 0) return
+  // While Claude works it stays on the list, where it outlives a restart, can be
+  // called off, and waits for the reset if the limit runs out first.
+  if (id === undefined && (sendings > 0 || !(await isIdle($)))) return
   const list = await read($, queue)
   const t = await $.clock.now()
   let item: Later | undefined
@@ -260,7 +273,7 @@ export async function sendDue($: EngineInterface, id?: number) {
     if (item === undefined) return
     if (await read($, isStopped)) {
       const refused = item.id
-      await edit($, list => list.map(each => (each.id === refused ? heldOf(each) : each)))
+      await edit($, list => hold(list, refused))
       return
     }
     const spent = spentUntil(await read($, limits), t)
@@ -285,7 +298,7 @@ export async function sendDue($: EngineInterface, id?: number) {
       return afterSent(list, sending.id, t)
     })
     if (!isMine) return
-    const sent = await $.prompt.submit({ text: sending.text, asUser: true, ...(id === undefined ? {} : { consent: PRESSED }) })
+    const sent = await $.prompt.submit({ text: await withPictures($, sending.text, sending.pictures), asUser: true, ...(id === undefined ? {} : { consent: PRESSED }) })
     if (sent.drop !== undefined) throw new Error(sent.drop)
     if (id === undefined) await noteSent($)
     else await update($, isStopped, () => false)

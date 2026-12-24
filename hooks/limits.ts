@@ -4,6 +4,9 @@ import type { Limit, Warned } from '../types'
 
 export type Reset = { at: number; kind: string }
 
+// A window's reset is read to within a few minutes from one reading to the next.
+const SAME_WINDOW_MS = 10 * 60_000
+
 export const plain = (list: readonly SessionRateLimit[]): Limit[] =>
   list.map(({ kind, percentUsed, resetsAt }) => ({ kind, percentUsed, resetsAt }))
 
@@ -31,26 +34,29 @@ export function nextReset(list: readonly Limit[], t: number): Reset | null {
   return at > t ? { at, kind: 'five_hour' } : null
 }
 
-// How much of the week is used, as the band's "Неделя" shows it.
-export function weekUsed(list: readonly Limit[]): number | null {
+// Past the person's cap on the week at the time `at`: the share used, else
+// null. A week that has reset by then starts anew.
+export function overCap(list: readonly Limit[], cap: number | null, at: number): number | null {
   const week = list.find(limit => limit.kind === 'seven_day')
-  return week === undefined ? null : week.percentUsed
+  if (cap === null || week === undefined || Date.parse(week.resetsAt ?? '') <= at) return null
+  const used = Math.round(week.percentUsed)
+  return used >= cap ? used : null
 }
 
-// Past the person's cap on the week: the share used, else null.
-export function overCap(list: readonly Limit[], cap: number | null): number | null {
-  const week = weekUsed(list)
-  return cap !== null && week !== null && Math.round(week) >= cap ? Math.round(week) : null
-}
+// A window later than the one known: the engine reports no change when the new
+// one happens to stand at the same percent.
+export const hasNewWindow = (own: readonly Limit[], known: readonly Limit[]) =>
+  own.some(({ kind, resetsAt }) => {
+    const before = known.find(limit => limit.kind === kind)?.resetsAt
+    return before !== undefined && Date.parse(resetsAt ?? '') - Date.parse(before) > SAME_WINDOW_MS
+  })
 
 export type Near = { kind: string; percent: number; resetsAt: number; level: number }
 
-// From which share of a limit Claude is told of it, and told again. The week
-// lasts longer, so it is mentioned later.
-const NEAR = [80, 90, 95]
-const NEAR_WEEK = [90, 97]
-// A window's reset is read to within a few minutes from one reading to the next.
-const SAME_WINDOW_MS = 10 * 60_000
+// From which share of a limit Claude is told of it, and told again: a good deal
+// of work still fits in the rest, and in a week's rest more than in a window's.
+const NEAR = [90, 95]
+const NEAR_WEEK = [95, 98]
 
 // The limits running out now, the session window first.
 export function nearLimits(list: readonly Limit[], t: number): Near[] {

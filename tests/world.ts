@@ -65,6 +65,7 @@ export function world(
   }
   const store: Record<string, unknown> = { ...stored }
   on('store.get', ($, e) => ({ value: store[e.key] }))
+  on('store.keys', () => ({ value: Object.keys(store) }))
   on('store.set', ($, e) => {
     store[e.key] = e.value
     return { value: undefined }
@@ -119,7 +120,7 @@ export async function finish($: Engine, { reply = 'Сделано.', isIdle = fa
   const stopped = await $.classic.Stop({
     stop_hook_active: false,
     last_assistant_message: reply,
-    background_tasks: tasks,
+    background_tasks: tasks.map((task, i) => ({ id: `task-${i}`, ...task })),
     session_crons: crons,
   } as never)
   if (stopped.block === undefined) {

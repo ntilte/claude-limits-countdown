@@ -120,6 +120,16 @@ export function parseDelay(raw: string): number | null {
   return ms >= MIN_MS && ms <= MAX_DELAY_MS ? ms : null
 }
 
+// The wait a line begins with and what follows it, as it was written.
+const LEADING =
+  /^(?:\d+(?:[.,]\d+)?\s*(?:час[а-я]*|ч|hours?|hrs?|h)(?![а-яёa-z])(?:\s*\d+\s*(?:мин[а-я]*|м|min[a-z]*|m)(?![а-яёa-z]))?|\d+(?:[.,]\d+)?\s*(?:час[а-я]*|ч|h)\d+(?:мин[а-я]*|м|min[a-z]*|m)?|\d+(?:[.,]\d+)?\s*(?:мин[а-я]*|м|min[a-z]*|m)|\d{1,3}:\d{2}|\d+(?:[.,]\d+)?)(?=\s|$)/i
+
+export function splitDelay(line: string): { ms: number; text: string } | null {
+  const [wait] = LEADING.exec(line) ?? []
+  const ms = wait === undefined ? null : parseDelay(wait)
+  return wait === undefined || ms === null ? null : { ms, text: line.slice(wait.length).trim() }
+}
+
 // "1 вопрос", "2 вопроса", "5 вопросов".
 export function plural(n: number, one: string, few: string, many: string): string {
   const tens = n % 100
@@ -127,6 +137,12 @@ export function plural(n: number, one: string, few: string, many: string): strin
   if (units === 1 && tens !== 11) return `${n} ${one}`
   if (units >= 2 && units <= 4 && (tens < 12 || tens > 14)) return `${n} ${few}`
   return `${n} ${many}`
+}
+
+// A message as the lists name it: its start, and whether a picture goes with it.
+export function titleOf({ text, pictures = [] }: { text: string; pictures?: readonly string[] }, max?: number): string {
+  const extra = pictures.length === 0 ? '' : pictures.length === 1 ? 'скриншот' : plural(pictures.length, 'скриншот', 'скриншота', 'скриншотов')
+  return `«${[preview(text, max), extra].filter(part => part !== '').join(' + ')}»`
 }
 
 // The start of a held message, on one line, to tell it by.

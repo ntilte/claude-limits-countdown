@@ -14,14 +14,18 @@ import {
   parseDelay,
   plural,
   preview,
+  splitDelay,
+  titleOf,
 } from './format'
-import { nextReset, plain } from './limits'
+import { hasNewWindow, nextReset, plain } from './limits'
 import {
   CAPS,
   cancelResume,
   clearNight,
   countTool,
   fallAsleep,
+  forgetOld,
+  isAlone,
   moveMode,
   noteQuestion,
   noteRefusal,
@@ -41,6 +45,7 @@ import {
   wasCompacted,
 } from './night'
 import { AWAY_ANSWER, NO_ONE_TO_ALLOW } from './notes'
+import { keepPictures } from './pictures'
 import {
   add,
   addedText,
@@ -48,6 +53,8 @@ import {
   edit,
   GRACE_MS,
   hasNext,
+  hold,
+  inOrder,
   isAtWork,
   isFree,
   moveQueue,
@@ -71,6 +78,8 @@ const isConfirming = atom({ plugin: 'limits-countdown', key: 'isConfirming' } as
 const isCompacting = atom({ plugin: 'limits-countdown', key: 'isCompacting' } as const, false)
 const queue = atom({ plugin: 'limits-countdown', key: 'queue' } as const, [])
 const armed = atom({ plugin: 'limits-countdown', key: 'armed' } as const, null)
+const taken = atom({ plugin: 'limits-countdown', key: 'taken' } as const, null)
+const handed = atom({ plugin: 'limits-countdown', key: 'handed' } as const, [])
 const isPicking = atom({ plugin: 'limits-countdown', key: 'isPicking' } as const, false)
 const isTyping = atom({ plugin: 'limits-countdown', key: 'isTyping' } as const, false)
 const isStopped = atom({ plugin: 'limits-countdown', key: 'isStopped' } as const, false)
@@ -85,6 +94,8 @@ const isShowingQuestions = atom({ plugin: 'limits-countdown', key: 'isShowingQue
 const STORED = 'reading'
 const STORED_BEFORE = 'limits' // 0.5.0 kept the bare list, with no time
 const TICK_MS = 15_000
+// How long a picture left in the prompt box still belongs to the message taken.
+const FOLLOWS_MS = 2 * MIN_MS
 // Rows of waiting messages the band shows; /later lists them all.
 const SHOWN = 5
 const PRESETS: readonly (readonly [number, string])[] = [
@@ -92,6 +103,7 @@ const PRESETS: readonly (readonly [number, string])[] = [
   [60, '1 ч'],
   [120, '2 ч'],
 ]
+const RESUME_LINE = { limit: 'Продолжу после сброса', error: 'Продолжу после ошибки', quiet: 'Проверю фоновую работу' } as const
 // The permission modes that put questions to the person.
 const ASKING = new Set(['default', 'acceptEdits', 'plan'])
 
@@ -115,7 +127,18 @@ function readingOf(value: unknown): Reading | null {
 // The limits are the account's, so the newest reading any session took is
 // everyone's: a session that sits idle still follows the one at work.
 async function shared($: EngineInterface): Promise<Reading | null> {
-  return readingOf(await $.store.get(STORED)) ?? readingOf(await $.store.get(STORED_BEFORE))
+  try {
+    return readingOf(await $.store.get(STORED)) ?? readingOf(await $.store.get(STORED_BEFORE))
+  } catch {
+    return null // a store that cannot be read is no reason to draw nothing
+  }
+}
+
+// A reading of this session's own: news to the others unless they know better.
+async function share($: EngineInterface, reading: Reading) {
+  await adopt($, reading)
+  const kept = await shared($)
+  if (kept === null || kept.at <= reading.at) await $.store.set(STORED, reading).catch(() => undefined)
 }
 
 async function adopt($: EngineInterface, reading: Reading) {
@@ -148,7 +171,8 @@ async function restoreQueue($: EngineInterface, t: number) {
   try {
     const kept = queueOf(await $.store.get(await sessionKey($, 'later')))
     if (kept.length > 0) {
-      await update($, queue, () => kept.map(item => (item.dueAt < t - LATE_MS ? { ...item, isHeld: true } : item)))
+      const late = kept.filter(item => item.dueAt < t - LATE_MS)
+      await update($, queue, () => inOrder(late.reduce<Later[]>((list, { id }) => hold(list, id), kept)))
     }
     await $.command.register({
       name: 'later',
@@ -172,6 +196,14 @@ function goesWhen(list: readonly Later[], choice: Armed, t: number): string {
 // otherwise the next message the person sends is. After Stop the draft is left
 // for them to send: that is what lets it go by itself later.
 async function pick($: EngineInterface, choice: Armed) {
+  // A second press of a double click finds the picker closed.
+  let isFirst = false
+  await update($, isPicking, open => {
+    isFirst = open
+    return false
+  })
+  if (!isFirst) return
+
   let draft = ''
   try {
     draft = (await $.prompt.read()).text.trim()
@@ -180,10 +212,15 @@ async function pick($: EngineInterface, choice: Armed) {
   }
 
   const isWritten = draft !== '' && !draft.startsWith('/')
-  if (isWritten && !(await read($, isStopped))) {
+  // The terminal shows a pasted picture or a long text by a name in the draft;
+  // what stands behind it comes only with a message sent by hand.
+  const isWhole = !/\[(Image|Pasted text) #\d+/.test(draft)
+  if (isWritten && isWhole && !(await read($, isStopped))) {
     const added = await add($, draft, choice)
-    if (added === null) $.ui.toast('Время сброса лимита пока неизвестно.')
-    else await $.prompt.fill({ text: '' }).catch(() => undefined)
+    if (added === null) return $.ui.toast('Время сброса лимита пока неизвестно.')
+    const at = await $.clock.now()
+    await update($, taken, () => ({ id: added.item.id, at }))
+    await $.prompt.fill({ text: '' }).catch(() => undefined)
     return
   }
 
@@ -200,7 +237,10 @@ async function tick($: EngineInterface) {
   if (newest !== null && newest.at > (await read($, limitsAt))) await adopt($, newest)
 
   // /clear and a compaction change the fill with no measurement of their own.
-  await showContext($, plainContext((await $.session.usage()).context))
+  const usage = await $.session.usage()
+  await showContext($, plainContext(usage.context))
+  const own = plain(usage.rateLimits)
+  if (hasNewWindow(own, await read($, limits))) await share($, { at: t, limits: own })
 
   await resolveChain($, t)
   // A continuation first: it steps aside for a message of the queue due now.
@@ -219,6 +259,7 @@ export const register: Register = on => {
     $.clock.every(TICK_MS, () => void tick($))
     await restoreQueue($, t)
     await restoreMode($, t)
+    await forgetOld($, t)
 
     return next(e)
   })
@@ -226,17 +267,28 @@ export const register: Register = on => {
   // /clear begins a conversation anew in the same window, with nothing kept
   // and no session.start: what waits there, the switches and the night go on.
   on('session.load', async ($, e, next) => {
+    if (e.id !== undefined && e.messages === undefined) {
+      // /resume in a running terminal: another chat, with a queue of its own on disk.
+      const result = await next(e)
+      if (result.skip !== undefined) return result
+      const t = await $.clock.now()
+      await begin($, t)
+      await restoreQueue($, t)
+      await restoreMode($, t)
+      return result
+    }
     if (e.id !== undefined || e.messages?.length !== 0) return next(e)
     const waiting = await read($, queue)
     const switches = await read($, settings)
     const sleeping = await read($, away)
     const from = await sessionKey($, 'later')
+    const modeFrom = await sessionKey($, 'mode')
 
     const result = await next(e)
     if (result.skip !== undefined) return result
     await begin($, await $.clock.now())
     await moveQueue($, waiting, from)
-    await moveMode($, switches, sleeping)
+    await moveMode($, switches, sleeping, modeFrom)
     return result
   }).catch(($, e, next) => next(e)) // a fault here never stands in the way of /clear
 
@@ -244,10 +296,7 @@ export const register: Register = on => {
     // Only a reading that moved is news: an idle session's last one may be
     // older than what another session has shared since.
     if (e.changed.includes('rateLimits') && e.rateLimits.length > 0) {
-      const reading = { at: await $.clock.now(), limits: plain(e.rateLimits) }
-      await adopt($, reading)
-      const kept = await shared($)
-      if (kept === null || kept.at <= reading.at) await $.store.set(STORED, reading)
+      await share($, { at: await $.clock.now(), limits: plain(e.rateLimits) })
       await warnNear($)
     }
 
@@ -277,25 +326,47 @@ export const register: Register = on => {
     if (!isPersons || e.isMeta) return next(e)
     await update($, isStopped, () => false)
 
+    const t = await $.clock.now()
+    const sent = e.attachments ?? []
+    const keep = () => keepPictures($, sent.filter(({ type }) => type === 'image').length, t).catch(() => [])
     if (e.command !== undefined) {
       if (e.command.name !== 'later') await personIsBack($)
+      else {
+        const pictures = await keep()
+        await update($, handed, () => pictures)
+      }
       return next(e)
     }
     const choice = await read($, armed)
-    const t = await $.clock.now()
-    const isPicture = e.text.trim() === '' // nothing in it to hold
-    if (choice === null || isPicture || (choice.isNext && (await isFree($, t)))) {
-      if (choice !== null && !isPicture) await closePicker($)
-      await personSpoke($)
+    const isBare = e.text.trim() === ''
+    const last = await read($, taken)
+    await update($, taken, () => null)
+
+    // A picture by itself right after a message was taken out of the box: the
+    // app does not tell a mod of it, so it was left behind there.
+    if (choice === null && isBare && last !== null && t - last.at < FOLLOWS_MS && (await read($, queue)).some(item => item.id === last.id)) {
+      const pictures = await keep()
+      if (pictures.length > 0) {
+        await edit($, list => list.map(item => (item.id === last.id ? { ...item, pictures: [...(item.pictures ?? []), ...pictures] } : item)))
+        await update($, taken, () => last)
+        return { drop: `Скриншот добавлен к отложенному сообщению.` }
+      }
+    }
+
+    const isNow = choice === null || (choice.isNext && (await isFree($, t)))
+    const pictures = isNow ? [] : await keep()
+    if (isNow || (isBare && pictures.length === 0)) {
+      if (isNow && choice !== null) await closePicker($)
+      await personSpoke($, e.turnId !== undefined)
       return next(e)
     }
 
-    const added = await add($, e.text, choice)
+    const added = await add($, e.text, choice, pictures)
     if (added === null) {
       await $.prompt.fill({ text: e.text }).catch(() => undefined)
       return { drop: 'Время сброса лимита пока неизвестно: сообщение вернул в поле ввода.' }
     }
-    const lost = e.attachments !== undefined && e.attachments.length > 0 ? ' Вложения не сохраняются, уйдёт только текст.' : ''
+    const lost = sent.length > pictures.length ? ' Сохранить получилось не все вложения: файлы отложить нельзя, только картинки.' : ''
 
     return { drop: `${addedText(await read($, queue), added, t)}${lost}` }
   }).catch(($, e, next) => next(e)) // a fault here never holds a message back
@@ -321,7 +392,7 @@ export const register: Register = on => {
   // A turn that died on an API error: a spent limit, an overloaded API.
   on('classic.StopFailure', async ($, e, next) => {
     const result = await next(e)
-    if (e.agent_id === undefined) await turnFailed($, e.error)
+    if (e.agent_id === undefined) await turnFailed($, { error: e.error, message: e.last_assistant_message })
     return result
   }).catch(($, e, next) => next(e))
 
@@ -338,7 +409,7 @@ export const register: Register = on => {
 
   // While the person sleeps a question is answered at once: nobody is there.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    if ((await read($, away)) === null) return next(e)
+    if (!(await isAlone($))) return next(e)
     await noteQuestion($, e.questions.map(question => question.question))
     return { deny: AWAY_ANSWER }
   }).catch(($, e, next) => next(e))
@@ -347,14 +418,14 @@ export const register: Register = on => {
   // the work till morning. The mod never says yes in the person's place.
   on('classic.PermissionRequest', async ($, e, next) => {
     const result = await next(e)
-    if (result.decision !== undefined || (await read($, away)) === null) return result
+    if (result.decision !== undefined || !(await isAlone($))) return result
     await noteRefusal($)
     return { ...result, decision: { behavior: 'deny' as const, message: NO_ONE_TO_ALLOW } }
   }).catch(($, e, next) => next(e))
 
   // Tool calls tell an agent at work from one that only talks.
   on('tool.call', async ($, e, next) => {
-    if (e.tool !== 'AskUserQuestion') await countTool($)
+    if (e.tool !== 'AskUserQuestion') await countTool($, e.agentId === undefined)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -369,7 +440,7 @@ export const register: Register = on => {
       return {
         text: [
           `Отложено сообщений: ${list.length}`,
-          ...list.map(item => `• ${whenOf(list, item, t)} — «${preview(item.text, 60)}»`),
+          ...list.map(item => `• ${whenOf(list, item, t)} — ${titleOf(item, 60)}`),
         ].join('\n'),
       }
     }
@@ -381,8 +452,11 @@ export const register: Register = on => {
       }
     }
 
-    const [first = '', ...rest] = args.split(/\s+/)
-    const text = rest.join(' ')
+    const [, first = '', rest = ''] = /^(\S+)\s*([^]*)$/.exec(args) ?? []
+    const timed = splitDelay(args)
+    const text = timed?.text ?? rest
+    const pictures = await read($, handed)
+    await update($, handed, () => [])
     let choice: Armed | null = null
     if (/^(сброс|reset)$/i.test(first)) {
       if (nextCycle(list) === 1 && nextReset(await read($, limits), t) === null) {
@@ -391,26 +465,26 @@ export const register: Register = on => {
       choice = { isReset: true }
     } else if (/^(потом|next)$/i.test(first)) {
       choice = { isNext: true }
-    } else {
-      const ms = parseDelay(first)
-      if (ms !== null) choice = { ms }
+    } else if (timed !== null) {
+      choice = { ms: timed.ms }
     }
+    if (text.startsWith('/')) return { text: 'Команду отложить нельзя, только обычное сообщение.' }
     if (choice === null) {
       return {
         text: 'Не понял время. Примеры: /later 90 текст, /later 2ч текст, /later сброс текст, /later потом текст (когда Claude закончит)',
       }
     }
 
-    if (text === '') {
+    if (text === '' && pictures.length === 0) {
       const picked = choice
       await update($, armed, () => picked)
       return { text: `Следующее сообщение ${goesWhen(list, picked, t)}.` }
     }
     if (choice.isNext && (await isFree($, t))) {
-      await add($, text, { at: t })
+      await add($, text, { at: t }, pictures)
       return { text: 'Claude сейчас свободен, отправляю.' }
     }
-    const added = await add($, text, choice)
+    const added = await add($, text, choice, pictures)
     if (added === null) return { text: 'Время сброса лимита пока неизвестно.' }
     return { text: addedText(await read($, queue), added, t) }
   })
@@ -444,6 +518,9 @@ export const register: Register = on => {
     const switches = await read($, settings)
     const showingQuestions = await read($, isShowingQuestions)
     const stopped = await read($, isStopped)
+    const last = await read($, taken)
+    const follows =
+      Svg !== undefined && last !== null && t - last.at < FOLLOWS_MS && items.some(item => item.id === last.id && item.pictures === undefined)
     const cycle = nextCycle(items)
     const reset = nextReset(list, t)
     const isBusy = e.props.isWorking || pending !== null || isAtWork(await read($, work), t)
@@ -478,7 +555,7 @@ export const register: Register = on => {
             ...(log.sent > 0 ? [`${plural(log.sent, 'задание', 'задания', 'заданий')} из очереди`] : []),
             ...(log.refusals > 0 ? [`${plural(log.refusals, 'отказ', 'отказа', 'отказов')} на запрос разрешения`] : []),
             ...(log.questions.length > 0 ? [`${plural(log.questions.length, 'вопрос', 'вопроса', 'вопросов')} на потом`] : []),
-            ...(log.isDone ? ['Claude написал ГОТОВО'] : []),
+            ...(log.isDone ? ['Claude сделал всё, что мог без тебя'] : []),
           ]
     const nightBox =
       log === null || (nightParts.length === 0 && log.stop === undefined) ? (
@@ -536,7 +613,7 @@ export const register: Register = on => {
           <Text color="suggestion" tabular weight="bold">
             {pending.at <= t
               ? 'Продолжаю…'
-              : `${pending.why === 'limit' ? 'Продолжу после сброса' : 'Продолжу после ошибки'} ${formatIn(pending.at - t)}`}
+              : `${RESUME_LINE[pending.why]} ${formatIn(pending.at - t)}`}
           </Text>
           <Button key="resume-now" label="Сейчас" dimColor onPress={() => resumeDue($, true)} />
           <Button key="resume-cancel" label="Отмена" dimColor onPress={() => void cancelResume($)} />
@@ -551,10 +628,10 @@ export const register: Register = on => {
       const when = whenOf(items, item, t)
       const line =
         item.isHeld || item.isNext || item.waitsFor !== undefined || item.after !== undefined
-          ? `${capitalized(when)}: «${preview(item.text)}»`
+          ? `${capitalized(when)}: ${titleOf(item)}`
           : item.dueAt <= t
-            ? `Отправляю: «${preview(item.text)}»`
-            : `Отправлю ${when}: «${preview(item.text)}»`
+            ? `${isBusy ? 'Отправлю, когда Claude закончит' : 'Отправляю'}: ${titleOf(item)}`
+            : `Отправлю ${when}: ${titleOf(item)}`
       return (
         <Box key={`later-item-${item.id}`} flexDirection="row" alignItems="center" columnGap={2}>
           <Box flexGrow={1}>
@@ -583,6 +660,13 @@ export const register: Register = on => {
           {items.length > SHOWN ? (
             <Text key="later-more" dimColor>
               {`и ещё ${items.length - SHOWN}, весь список: /later`}
+            </Text>
+          ) : (
+            []
+          )}
+          {follows ? (
+            <Text key="later-picture" dimColor>
+              Был скриншот? Он остался в поле: нажми Enter, добавлю его к этому сообщению.
             </Text>
           ) : (
             []
@@ -635,12 +719,12 @@ export const register: Register = on => {
                       <Button
                         key="later-next"
                         label={hasNext(items) ? 'следом' : 'когда закончит'}
-                        onPress={() => void pick($, { isNext: true })}
+                        onPress={() => pick($, { isNext: true })}
                       />,
                     ]
                   : []),
                 ...PRESETS.map(([minutes, label]) => (
-                  <Button key={`later-${minutes}`} label={label} onPress={() => void pick($, { ms: minutes * MIN_MS })} />
+                  <Button key={`later-${minutes}`} label={label} onPress={() => pick($, { ms: minutes * MIN_MS })} />
                 )),
                 ...(cycle === 1 && reset === null
                   ? []
@@ -648,7 +732,7 @@ export const register: Register = on => {
                       <Button
                         key="later-reset"
                         label={cycle > 1 ? ordinalReset(cycle) : reset?.kind.startsWith('seven_day') ? 'после сброса недели' : 'после сброса'}
-                        onPress={() => void pick($, { isReset: true })}
+                        onPress={() => pick($, { isReset: true })}
                       />,
                     ]),
                 <Button key="later-other" label="другое" onPress={() => update($, isTyping, () => true)} />,
@@ -678,16 +762,19 @@ export const register: Register = on => {
     // What the night will do, and the one thing worth knowing now about it.
     const settling = sleeping === null ? 0 : sleeping.since + SETTLING_MS - t
     const asks = ASKING.has((await read($, { plugin: 'engine', key: 'mode' } as const)) ?? '')
-    const advice: readonly [string, boolean] = asks
-      ? ['Этот чат спрашивает разрешения, ночью на каждое отвечу «нет». Режим можно сменить под полем ввода.', true]
+    const advice: readonly [string, boolean] = stopped
+      ? ['Claude остановлен: ночью сам не продолжу, пока что-нибудь ему не напишешь.', true]
       : settling > 0 && !isBusy && items.length === 0
-        ? ['Claude сейчас ничего не делает: напиши ему задание на ночь.', true]
-        : settling > 0
-          ? [`Ещё ${formatLeft(settling)} можно дописывать задания, потом твоё сообщение выключит режим.`, false]
-          : ['Выключится само, когда напишешь.', false]
+        ? [`Claude сейчас ничего не делает: напиши ему задание на ночь.${asks ? ' На запросы разрешений отвечу «нет».' : ''}`, true]
+        : asks
+          ? ['Этот чат спрашивает разрешения, ночью на каждое отвечу «нет». Режим можно сменить под полем ввода.', true]
+          : settling > 0
+            ? [`Ещё ${formatLeft(settling)} можно дописывать задания, потом твоё сообщение выключит режим.`, false]
+            : ['Выключится само, когда напишешь.', false]
     const hint = setting ? (
       <Text key="set-hint" dimColor>
-        Для этого чата. Работает, пока приложение открыто и компьютер не спит.
+        Для этого чата. Кнопка ☾ — «Я спать»: Claude работает один до утра.
+        Всё это работает, пока приложение открыто и компьютер не спит.
       </Text>
     ) : choice !== null && e.props.isWorking ? (
       // The engine hands over what is sent mid-turn only between two steps.
@@ -696,13 +783,17 @@ export const register: Register = on => {
       </Text>
     ) : choice?.isWritten ? (
       <Text key="armed-hint" dimColor>
-        Claude остановлен, поэтому отправить сообщение нужно самому.
+        {stopped ? 'Claude остановлен, поэтому отправить сообщение нужно самому.' : 'В сообщении есть вставка: она сохранится, только если отправить его самому.'}
       </Text>
     ) : sleeping === null ? (
       []
     ) : (
       <Box key="sleep-hint" flexDirection="column" alignItems="center">
-        <Text dimColor>Ночь: после лимита продолжу сам, вопросы соберу к утру.</Text>
+        {log?.stop === undefined && !stopped ? (
+          <Text dimColor>Ночь: после лимита продолжу сам, вопросы соберу к утру. Не закрывай приложение, компьютер не должен уснуть.</Text>
+        ) : (
+          []
+        )}
         <Text {...(advice[1] ? { color: 'warning' } : { dimColor: true })}>{advice[0]}</Text>
       </Box>
     )

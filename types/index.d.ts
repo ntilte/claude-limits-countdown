@@ -13,6 +13,7 @@ export type Reading = { at: number; limits: Limit[] }
 // the far future until the reset is known.
 // `isNext` marks one sent once Claude is done with what it is doing, several
 // of them one after another; `dueAt` stays at the far future until then too.
+// `pictures`: files of the pictures sent with it.
 export type Later = {
   id: number
   text: string
@@ -22,6 +23,7 @@ export type Later = {
   waitsFor?: number
   after?: number
   isNext?: boolean
+  pictures?: string[]
 }
 // The wait picked before the message was written: the next prompt the person
 // sends is held for `ms`, until `at`, for the next reset in the chain, or
@@ -32,18 +34,19 @@ export type Armed = { ms?: number; at?: number; isReset?: boolean; isNext?: bool
 // share of the week nothing goes on by itself; null for no cap.
 export type ModeSettings = { autoContinue: boolean; weekCap: number | null }
 // «Я спать» is on, pressed at `since`: Claude works alone until the person is
-// back. 0 for a session that 0.10 left in its autonomous mode.
+// back.
 export type Away = { since: number }
 // What Claude is doing, as this session last heard: nothing yet (`fresh`), a
 // turn (`busy`), or how the last turn ended: of itself (`stopped`), with work of
-// its own to wait for until `freeAt`, or on an API error (`failed`).
-export type Work = { state: 'fresh' | 'busy' | 'stopped' | 'failed'; at: number; freeAt?: number; error?: string }
+// its own to wait for until `freeAt`, or on an API error (`failed`). `shells`:
+// the ones that wait is for, which past it are servers left on.
+export type Work = { state: 'fresh' | 'busy' | 'stopped' | 'failed'; at: number; freeAt?: number; shells?: string[]; error?: string }
 // How near a limit Claude was last told it is: by the limit's kind, for the
 // window that resets at `resetsAt`.
 export type Warned = { [kind: string]: { level: number; resetsAt: number } }
-// A continuation waiting for its time: after a limit's reset, or a short
-// pause after an API error.
-export type Resume = { at: number; why: 'limit' | 'error' }
+// A continuation waiting for its time: after a limit's reset, a pause after an
+// API error, or an hour of nothing but a shell still running.
+export type Resume = { at: number; why: 'limit' | 'error' | 'quiet' }
 // What went on by itself since the person last looked. `isSeen` once they
 // wrote with it on the screen: their next message clears it.
 export type Night = {
@@ -58,7 +61,8 @@ export type Night = {
   stop?: string
 }
 // Since the last nudge or continuation: tool calls made, stops in a row with
-// none, when the last continuation went and how many failed right after it.
+// none, when the last continuation went (0 once it is known how it fared) and
+// how many in a row failed right away.
 export type Streak = { tools: number; idle: number; resumedAt: number; fails: number }
 
 declare module 'claude-code' {
@@ -74,6 +78,10 @@ declare module 'claude-code' {
       // 0.9.0: every message waiting, in the band's order (0.8 held one, as `later`)
       queue: Later[]
       armed: Armed | null
+      // The message just taken out of the prompt box: a picture left there may follow it.
+      taken: { id: number; at: number } | null
+      // The pictures that came with a /later, on their way to it.
+      handed: string[]
       isPicking: boolean
       isTyping: boolean
       // Someone pressed Stop and the person has sent nothing since, «Сейчас»
@@ -88,6 +96,10 @@ declare module 'claude-code' {
       night: Night | null
       isShowingQuestions: boolean
       streak: Streak
+      // When Claude's present step began: a message sent since then comes with its end.
+      stepAt: number
+      // The shells that turned out to be servers left on.
+      leftOn: string[]
     }
   }
 }

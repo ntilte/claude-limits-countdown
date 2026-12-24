@@ -1,5 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
-import type { SessionRateLimit } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+import type { On, SessionRateLimit } from 'claude-code'
 
 import { parseDelay, preview } from '../hooks/format'
 import { ASLEEP, BAND, composer, FILLED, finish, LATER_TEXT, LIMITS, MIN, modes, NOW, say, SPENT_SESSION, START, test, TICK, turn, TYPED, world } from './world'
@@ -655,7 +656,7 @@ describe('once Claude is done', () => {
     await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })
 
     await finish($, { reply: 'Ролик готов.\n\nГОТОВО', tasks: [{ type: 'shell' }] })
-    expect((await ui.find({ type: 'Text', text: /^Пока тебя не было/ }))?.text).toBe('Пока тебя не было: Claude написал ГОТОВО')
+    expect((await ui.find({ type: 'Text', text: /^Пока тебя не было/ }))?.text).toBe('Пока тебя не было: Claude сделал всё, что мог без тебя')
     await clock.advance(MIN)
     expect(sent).toEqual(['Дальше'])
 
@@ -667,6 +668,188 @@ describe('once Claude is done', () => {
 
 // After Stop the engine refuses what a mod sends by itself, until the person
 // has sent something with their own hand.
+describe('what an audit found', () => {
+  test('due while Claude works, it stays on the list until the turn is over', async ($, on) => {
+    const { skip, session, store } = world(on, LIMITS)
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.command.run({ command: 'later', args: '30 Проверь сборку', ...TYPED })
+    session.status = 'busy'
+    await skip(40 * MIN)
+    expect(sent).toEqual([])
+    expect(store['later:one']).toHaveLength(1)
+    session.status = 'idle'
+    await skip(MIN)
+    expect(sent).toEqual(['Проверь сборку'])
+  })
+
+  test('a new window at the same percent is noticed', async ($, on) => {
+    const { skip, usage } = world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await skip(180 * MIN)
+    expect(await ui.find({ type: 'Text', text: 'Сессия: лимит обновился' })).toBeDefined()
+    usage.rateLimits = LIMITS.map(limit => (limit.kind === 'five_hour' ? { ...limit, resetsAt: '2026-10-17T01:06:00Z' } : limit))
+    await skip(MIN)
+    expect((await ui.find({ type: 'Text', text: /^Сессия/ }))?.text).toBe('Сессия: 8%, сброс через 4 ч 59 мин')
+  })
+
+  test('one not sent in time holds nobody up behind it', async ($, on) => {
+    const { skip, usage } = world(on, LIMITS, {
+      'later:one': [
+        { id: 1, text: 'Раз', dueAt: NOW - 60 * MIN, isReset: true },
+        { id: 2, text: 'Два', dueAt: Number.MAX_SAFE_INTEGER, isReset: true, waitsFor: 1 },
+      ],
+    })
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.session.measure({ context: FILLED, rateLimits: LIMITS, changed: ['rateLimits'] })
+    await $.command.run({ command: 'later', args: 'сброс Три', ...TYPED })
+    await skip(MIN)
+    await skip(180 * MIN)
+    expect(sent).toEqual(['Два'])
+    usage.rateLimits = LIMITS.map(limit => (limit.kind === 'five_hour' ? { ...limit, resetsAt: '2026-10-17T01:06:00Z' } : limit))
+    await skip(MIN)
+    await skip(302 * MIN)
+    expect(sent).toEqual(['Два', 'Три'])
+  })
+
+  test('/later takes a wait of several words and leaves the text as it was', async ($, on) => {
+    const { store } = world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    for (const args of ['2 ч Запусти\nтесты', '30 мин Раз', '1 час 30 мин Два', '2 мы пошли']) await $.command.run({ command: 'later', args, ...TYPED })
+    expect((store['later:one'] as { text: string; dueAt: number }[]).map(({ text, dueAt }) => [text, (dueAt - NOW) / MIN])).toEqual([
+      ['мы пошли', 2],
+      ['Раз', 30],
+      ['Два', 90],
+      ['Запусти\nтесты', 120],
+    ])
+    expect(await $.command.run({ command: 'later', args: '2ч /compact', ...TYPED })).toEqual({ text: 'Команду отложить нельзя, только обычное сообщение.' })
+  })
+
+  test('a double click puts one message off; a pasted text is left to be sent by hand', async ($, on) => {
+    const { store } = world(on, LIMITS)
+    const { box } = composer(on, 'Проверь')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'later' })
+    await Promise.all([ui.press({ key: 'later-30' }), ui.press({ key: 'later-30' }).catch(() => undefined)])
+    expect(store['later:one']).toHaveLength(1)
+
+    box.text = 'Смотри [Pasted text #1 +29 lines]'
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+    expect(await ui.find({ type: 'Text', text: 'Нажми Enter — сообщение уйдёт через 30 мин' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^В сообщении есть вставка/ })).toBeDefined()
+    expect(box.text).toMatch(/Pasted text/)
+  })
+
+  test('what an old chat kept is deleted after a month', async ($, on) => {
+    const { store } = world(on, LIMITS, { 'mode:old': { at: NOW - 31 * 1440 * MIN, night: null }, 'mode:new': { at: NOW - MIN, night: null } })
+    await $.session.start(START)
+    expect(Object.keys(store).filter(key => key.startsWith('mode:'))).toEqual(['mode:new'])
+  })
+})
+
+describe('pictures', () => {
+  const IMAGES = 'C:/Temp/claude/ab12/one/images'
+  const LATER = `${IMAGES}/later-${NOW}`
+  const LINE = (path: string) => `[Скриншот к этому сообщению, открой его: ${path}]`
+  // The folder the engine writes pictures to, as it is when a message comes.
+  function pictures(on: On, names: readonly string[], mtimeMs = NOW) {
+    const files = new Map(names.map(name => [`${IMAGES}/${name}`, mtimeMs]))
+    const dirs: Record<string, string[]> = { 'C:/Temp': ['claude', 'other'], 'C:/Temp/claude': ['cd34', 'ab12'] }
+    on('env.get', ($, e) => ({ value: e.name === 'TEMP' ? 'C:/Temp' : undefined }))
+    on('fs.list', ($, e) => {
+      const path = String(e.path).replaceAll('\\', '/')
+      const found = path === IMAGES ? [...files.keys()].map(file => file.slice(IMAGES.length + 1)) : dirs[path]
+      if (found === undefined) throw new Error('ENOENT')
+      return { value: found.map(name => ({ name, kind: path === IMAGES ? 'file' : 'dir', size: 0, mtimeMs: 0, isLink: false })) } as never
+    })
+    on('fs.stat', ($, e) => {
+      const at = files.get(String(e.path).replaceAll('\\', '/'))
+      if (at === undefined) throw new Error('ENOENT')
+      return { value: { kind: 'file', size: 1, mtimeMs: at, isLink: false } } as never
+    })
+    on('fs.read', () => ({ value: { base64: 'AA==' } }) as never)
+    on('fs.write', ($, e) => {
+      files.set(String(e.path).replaceAll('\\', '/'), NOW)
+      return { value: undefined } as never
+    })
+    return files
+  }
+  const picture = ($: Engine, text = '', count = 1) =>
+    $.prompt.submit({ text, attachments: Array.from({ length: count }, () => ({ type: 'image' as const })), origin: { kind: 'composer' }, wait: false })
+
+  test('sent after a wait was picked, they go with the message', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    pictures(on, ['1.png', '2.png', '3.png'])
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+
+    expect((await picture($, 'Поправь как тут', 2)).drop).toBe('Отложено: отправлю через 30 мин.')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Поправь как тут + 2 скриншота»')
+    await skip(31 * MIN)
+    expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-2.png`)}\n${LINE(`${LATER}-3.png`)}`])
+  })
+
+  test('left in the box by a pick, it follows its message with one more Enter', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    pictures(on, ['1.png'])
+    const { sent } = composer(on, 'Поправь как тут')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Поправь как тут»')
+    expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeDefined()
+
+    expect((await picture($)).drop).toBe('Скриншот добавлен к отложенному сообщению.')
+    expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeUndefined()
+    await skip(31 * MIN)
+    expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-1.png`)}`])
+  })
+
+  test('minutes later a picture is a message of its own', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    pictures(on, ['1.png'], NOW + 5 * MIN)
+    composer(on, 'Поправь как тут')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'later' })
+    await ui.press({ key: 'later-30' })
+    await skip(5 * MIN)
+
+    expect((await picture($)).drop).toBeUndefined()
+  })
+
+  test('one that is gone by then is spoken of, not sent', async ($, on) => {
+    const { skip } = world(on, LIMITS)
+    const files = pictures(on, ['1.png'])
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.command.run({ command: 'later', args: '30', ...TYPED })
+    await picture($, 'Поправь')
+    files.clear()
+    await skip(31 * MIN)
+    expect(sent).toEqual(['Поправь\n\n[К этому сообщению был скриншот, но он не сохранился]'])
+  })
+
+  test('not to be found, the text is held and the person is told', async ($, on) => {
+    world(on, LIMITS)
+    pictures(on, ['1.png'], NOW - 10 * MIN)
+    composer(on)
+    await $.session.start(START)
+    await $.command.run({ command: 'later', args: '30', ...TYPED })
+    expect((await picture($, 'Поправь')).drop).toMatch(/Сохранить получилось не все вложения/)
+  })
+})
+
 describe('after Stop', () => {
   const STOPPED = /^Claude остановлен: отложенное/
 

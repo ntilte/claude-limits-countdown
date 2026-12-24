@@ -16,17 +16,21 @@ const warned = atom({ plugin: 'limits-countdown', key: 'warned' } as const, {})
 const isStopped = atom({ plugin: 'limits-countdown', key: 'isStopped' } as const, false)
 const resume = atom({ plugin: 'limits-countdown', key: 'resume' } as const, null)
 const night = atom({ plugin: 'limits-countdown', key: 'night' } as const, null)
+const stepAt = atom({ plugin: 'limits-countdown', key: 'stepAt' } as const, 0)
+const leftOn = atom({ plugin: 'limits-countdown', key: 'leftOn' } as const, [] as string[])
 const streak = atom({ plugin: 'limits-countdown', key: 'streak' } as const, NO_STREAK)
 
-// A failure this soon after a continuation counts as the continuation failing.
+// A failure this soon after a continuation counts as the continuation failing:
+// each one in a row makes the next pause longer, and an outage costs nothing.
 const QUICK_MS = 3 * MIN_MS
-const MAX_QUICK_FAILS = 3
-const ERROR_PAUSE_MS = 5 * MIN_MS
+const PAUSES_MS = [5, 15, 30, 60].map(minutes => minutes * MIN_MS)
+const pauseAfter = (fails: number) => PAUSES_MS[Math.min(fails, PAUSES_MS.length - 1)] ?? 0
 // A limit hit with no reset time known: try again after this.
 const UNKNOWN_RESET_MS = 30 * MIN_MS
 // Stops in a row with no tool call in between before the agent is let be.
 const MAX_IDLE_STOPS = 2
 const MAX_NUDGES = 50
+const MAX_RESUMES = 50
 // A message of the queue due this close to a continuation carries the work on.
 const QUEUE_SLACK_MS = 5 * MIN_MS
 // A shell still running this long after Claude stopped is a server left on,
@@ -35,11 +39,16 @@ const QUEUE_SLACK_MS = 5 * MIN_MS
 const LEFT_RUNNING_MS = 60 * MIN_MS
 const RETRYABLE = new Set(['overloaded', 'server_error', 'unknown', 'max_output_tokens'])
 export const CAPS: readonly (number | null)[] = [80, 90, 95, null]
-const DONE = /(ГОТОВО|DONE)[\s.!*_`]*$/
+// The word on a line of its own, or a last sentence of one word: «пока не пишу
+// ГОТОВО» is not it.
+const DONE = /(?:^|\n|[.!?…]\s)[^\p{L}\p{N}\n]*(?:ГОТОВО|DONE)[^\p{L}\p{N}]*$/u
+// The API's own word that a 429 is a passing one, with the limits not at fault.
+const NOT_THE_LIMIT = /not your usage limit/i
 
 const RESUME_TEXT: Record<Resume['why'], string> = {
   limit: 'Лимит сбросился. Продолжай с того места, где остановился.',
   error: 'Была ошибка API. Продолжай с того места, где остановился.',
+  quiet: 'Фоновая работа идёт уже час. Проверь её: если ждать больше нечего, продолжай задачу.',
 }
 
 const FRESH_NIGHT = (since: number): Night => ({ since, resumes: 0, nudges: 0, sent: 0, refusals: 0, questions: [] })
@@ -52,19 +61,16 @@ function settingsOf(value: unknown): ModeSettings | null {
   return { autoContinue: autoContinue === true, weekCap: typeof weekCap === 'number' ? weekCap : null }
 }
 
-// 0.10 had an autonomous switch among the settings, which stayed on until it
-// was flipped back: a session left in it is asleep until the person writes.
-function awayOf(value: unknown, before: unknown): Away | null {
-  if (typeof value === 'object' && value !== null && typeof (value as Away).since === 'number') {
-    return { since: (value as Away).since }
-  }
-  return (before as { autonomous?: unknown } | null | undefined)?.autonomous === true ? { since: 0 } : null
+function awayOf(value: unknown): Away | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { since } = value as Away
+  return typeof since === 'number' ? { since } : null
 }
 
 function resumeOf(value: unknown): Resume | null {
   if (typeof value !== 'object' || value === null) return null
   const { at, why } = value as Resume
-  return typeof at === 'number' && (why === 'limit' || why === 'error') ? { at, why } : null
+  return typeof at === 'number' && (why === 'limit' || why === 'error' || why === 'quiet') ? { at, why } : null
 }
 
 function nightOf(value: unknown): Night | null {
@@ -87,13 +93,17 @@ function nightOf(value: unknown): Night | null {
 // The switches, «Я спать», a waiting continuation and the night's log outlive
 // a restart of the app, as the queue does.
 async function saveMode($: EngineInterface) {
+  const kept = {
+    settings: await read($, settings),
+    away: await read($, away),
+    resume: await read($, resume),
+    night: await read($, night),
+  }
+  const isPlain = !kept.settings.autoContinue && kept.settings.weekCap === null && !kept.away && !kept.resume && !kept.night
   try {
-    await $.store.set(await sessionKey($, 'mode'), {
-      settings: await read($, settings),
-      away: await read($, away),
-      resume: await read($, resume),
-      night: await read($, night),
-    })
+    const key = await sessionKey($, 'mode')
+    if (isPlain) await $.store.delete(key)
+    else await $.store.set(key, { ...kept, at: await $.clock.now() })
   } catch {
     // kept for this run only
   }
@@ -106,7 +116,7 @@ export async function restoreMode($: EngineInterface, t: number) {
     const { settings: s, away: a, resume: r, night: n } = kept as Record<string, unknown>
     const switches = settingsOf(s)
     if (switches !== null) await update($, settings, () => switches)
-    const sleeping = awayOf(a, s)
+    const sleeping = awayOf(a)
     if (sleeping !== null) await update($, away, () => sleeping)
     const log = nightOf(n)
     if (log !== null) await update($, night, () => log)
@@ -121,9 +131,25 @@ export async function restoreMode($: EngineInterface, t: number) {
   }
 }
 
+const KEPT_MS = 30 * 24 * 60 * MIN_MS
+
+// What chats left long ago kept, their questions among it, does not stay on disk.
+export async function forgetOld($: EngineInterface, t: number) {
+  try {
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith('mode:')) continue
+      const kept = (await $.store.get(key)) as { at?: unknown } | null | undefined
+      if (typeof kept?.at === 'number' && t - kept.at > KEPT_MS) await $.store.delete(key)
+    }
+  } catch {
+    // another start will do it
+  }
+}
+
 // The switches and «Я спать» in the conversation that /clear has just begun,
-// which knows nothing of the night yet.
-export async function moveMode($: EngineInterface, switches: ModeSettings, sleeping: Away | null) {
+// which knows nothing of the night yet. The one it ended is asleep no more.
+export async function moveMode($: EngineInterface, switches: ModeSettings, sleeping: Away | null, from: string) {
+  await $.store.delete(from).catch(() => undefined)
   if (sleeping === null && !switches.autoContinue && switches.weekCap === null) return
   await update($, settings, () => switches)
   await update($, away, () => sleeping)
@@ -168,13 +194,23 @@ async function goesOn($: EngineInterface): Promise<boolean> {
   return (await read($, queue)).some(item => item.isNext && !item.isHeld)
 }
 
+// Someone pressed Stop: they are here, and nothing is done in their place, not
+// even a word to Claude, until they write.
+export async function isAlone($: EngineInterface): Promise<boolean> {
+  return (await read($, away)) !== null && !(await read($, isStopped))
+}
+
+// A new night's log: the questions nobody has looked at yet stay in it.
+const nextNight = (last: Night | null, t: number): Night | null =>
+  last === null || last.isSeen || last.questions.length === 0 ? null : { ...FRESH_NIGHT(t), questions: last.questions }
+
 // «Я спать»: from now on Claude works alone. A night starts with a clean log,
 // and picks up a turn that a limit had cut before the button was pressed.
 export async function fallAsleep($: EngineInterface) {
   const t = await $.clock.now()
   await update($, away, () => ({ since: t }))
   await update($, streak, () => NO_STREAK)
-  await update($, night, () => null)
+  await update($, night, last => nextNight(last, t))
   await saveMode($)
   await tell($, NIGHT_NOTE)
   await pickUp($)
@@ -198,28 +234,31 @@ export async function personStopped($: EngineInterface) {
 }
 
 // A sign of them later than the evening ends the night.
-export async function personIsBack($: EngineInterface) {
+export async function personIsBack($: EngineInterface, at?: number) {
   const sleeping = await read($, away)
-  if (sleeping !== null && !isSettling(sleeping, await $.clock.now())) await wakeUp($)
+  if (sleeping !== null && !isSettling(sleeping, at ?? (await $.clock.now()))) await wakeUp($)
 }
 
 // The person's own message. In the first hour after «Я спать» it still sets
 // up the night, which then counts from it; later it ends the night. The
-// morning's summary stays for this message and goes with the next one.
-export async function personSpoke($: EngineInterface) {
+// morning's summary stays for this message and goes with the next one. One sent
+// while Claude works is handed over only when its step ends, and was written at
+// some time since that step began.
+export async function personSpoke($: EngineInterface, isMidTurn: boolean) {
   await personStopped($)
   const t = await $.clock.now()
+  const writtenAt = (isMidTurn && (await read($, stepAt))) || t
   const sleeping = await read($, away)
   const summary = await read($, night)
-  if (sleeping !== null && isSettling(sleeping, t)) {
-    if (summary !== null) await clearNight($)
+  const isUnread = summary !== null && !summary.isSeen
+  if (isUnread && summary.questions.length > 0) await tell($, questionsNote(summary.questions))
+  if (sleeping !== null && isSettling(sleeping, writtenAt)) {
+    await update($, night, last => nextNight(last, t))
+    await saveMode($)
   } else {
-    if (summary?.isSeen) await clearNight($)
-    else if (summary !== null) {
-      if (summary.questions.length > 0) await tell($, questionsNote(summary.questions))
-      await log($, n => ({ ...n, isSeen: true }))
-    }
-    await personIsBack($)
+    if (isUnread) await log($, n => ({ ...n, isSeen: true }))
+    else if (summary !== null) await clearNight($)
+    await personIsBack($, writtenAt)
   }
   await tellNear($, t)
 }
@@ -229,6 +268,12 @@ export async function personSpoke($: EngineInterface) {
 // Should this turn hit the limit too, it is waited out anew.
 export async function turnBegan($: EngineInterface) {
   const running: Work = { state: 'busy', at: await $.clock.now() }
+  const last = await read($, work)
+  // What outlived the wait is a server left on, and is waited for no more.
+  if (last.shells !== undefined && last.freeAt !== undefined && running.at >= last.freeAt) {
+    const shells = last.shells
+    await update($, leftOn, () => shells)
+  }
   await update($, work, () => running)
   if ((await read($, resume)) !== null) await cancelResume($)
   const summary = await read($, night)
@@ -248,7 +293,9 @@ async function tellNear($: EngineInterface, t: number) {
   const near = nearLimits(await read($, limits), t)
   if (!isNews(near, await read($, warned))) return
   await update($, warned, () => warnedOf(near))
-  await tell($, nearNote(near, t, { goesOn: await goesOn($), isHere: (await read($, away)) === null }))
+  const isCapped = overCap(await read($, limits), (await read($, settings)).weekCap, t) !== null
+  const isQueued = (await read($, queue)).some(item => item.isReset && !item.isHeld)
+  await tell($, nearNote(near, t, { goesOn: isQueued || (!isCapped && (await goesOn($))), isHere: (await read($, away)) === null }))
 }
 
 // A reading came: with no turn under way it waits for the person's message.
@@ -262,16 +309,19 @@ export async function wasCompacted($: EngineInterface) {
   if ((await read($, away)) !== null) await tell($, NIGHT_NOTE)
 }
 
-export async function countTool($: EngineInterface) {
+export async function countTool($: EngineInterface, isMain: boolean) {
   if ((await read($, away)) === null) return
+  const t = await $.clock.now()
+  if (isMain) await update($, stepAt, () => t)
   await update($, streak, run => ({ ...run, tools: run.tools + 1 }))
 }
 
 // The turn died on an API error.
-export async function turnFailed($: EngineInterface, error: string) {
-  const failed: Work = { state: 'failed', at: await $.clock.now(), error }
+export async function turnFailed($: EngineInterface, { error, message = '' }: { error: string; message?: string }) {
+  const cause = error === 'rate_limit' && NOT_THE_LIMIT.test(message) ? 'overloaded' : error
+  const failed: Work = { state: 'failed', at: await $.clock.now(), error: cause }
   await update($, work, () => failed)
-  await waitAndGoOn($, error, failed.at)
+  if (!(await read($, isStopped))) await waitAndGoOn($, cause, failed.at)
 }
 
 // Switched on after the turn had already died: no failure will come to say so.
@@ -287,35 +337,39 @@ async function pickUp($: EngineInterface) {
 async function waitAndGoOn($: EngineInterface, error: string, failedAt: number) {
   if (!(await goesOn($))) return
   const t = await $.clock.now()
-  const run = await read($, streak)
-  const fails = run.resumedAt > 0 && t - run.resumedAt < QUICK_MS ? run.fails + 1 : 0
-  await update($, streak, r => ({ ...r, fails }))
-  if (fails >= MAX_QUICK_FAILS) {
-    return halt($, 'Claude несколько раз подряд упал сразу после продолжения. Жду тебя.')
-  }
+  // One continuation fails once, whatever else falls after it.
+  const { fails } = await update($, streak, run =>
+    run.resumedAt === 0 ? run : { ...run, resumedAt: 0, fails: t - run.resumedAt < QUICK_MS ? run.fails + 1 : 0 },
+  )
 
   if (error === 'rate_limit') {
-    let list = await read($, limits)
-    try {
-      const fresh = plain((await $.session.usage()).rateLimits)
-      if (fresh.length > 0) list = fresh
-    } catch {
-      // the last reading stands
-    }
-    const { weekCap } = await read($, settings)
-    const week = overCap(list, weekCap)
-    if (week !== null && weekCap !== null) return halt($, capText(week, weekCap))
-    const reset = nextReset(list, t)
     const isLongOver = t - failedAt > UNKNOWN_RESET_MS
-    const at = reset !== null ? reset.at + AFTER_RESET_MS : isLongOver ? t : t + UNKNOWN_RESET_MS
-    await update($, resume, () => ({ at, why: 'limit' }))
-    return saveMode($)
+    return waitForReset($, t, isLongOver ? t : t + Math.max(UNKNOWN_RESET_MS, pauseAfter(fails)))
   }
-  if (RETRYABLE.has(error)) {
-    await update($, resume, () => ({ at: t + ERROR_PAUSE_MS, why: 'error' }))
-    return saveMode($)
-  }
+  if (RETRYABLE.has(error)) return goOnAt($, t + pauseAfter(fails), 'error')
   return halt($, `Claude остановился на ошибке (${error}), сам не продолжаю.`)
+}
+
+async function goOnAt($: EngineInterface, at: number, why: Resume['why']) {
+  await update($, resume, () => ({ at, why }))
+  await saveMode($)
+}
+
+// Goes on after the reset that lifts the limit, or at `otherwise` with none known.
+async function waitForReset($: EngineInterface, t: number, otherwise: number) {
+  let list = await read($, limits)
+  try {
+    const fresh = plain((await $.session.usage()).rateLimits)
+    if (fresh.length > 0) list = fresh
+  } catch {
+    // the last reading stands
+  }
+  const reset = nextReset(list, t)
+  const at = reset === null ? otherwise : reset.at + AFTER_RESET_MS
+  const { weekCap } = await read($, settings)
+  const week = overCap(list, weekCap, at)
+  if (week !== null && weekCap !== null) return halt($, capText(week, weekCap))
+  return goOnAt($, at, 'limit')
 }
 
 // The continuation's time has come, or `isForced` sends it now.
@@ -329,8 +383,11 @@ export async function resumeDue($: EngineInterface, isForced = false) {
     return cancelResume($)
   }
   const { weekCap } = await read($, settings)
-  const week = overCap(await read($, limits), weekCap)
+  const week = overCap(await read($, limits), weekCap, t)
   if (!isForced && week !== null && weekCap !== null) return halt($, capText(week, weekCap))
+  if (!isForced && ((await read($, night))?.resumes ?? 0) >= MAX_RESUMES) {
+    return halt($, `Продолжал ${MAX_RESUMES} раз, дальше сам не продолжаю. Жду тебя.`)
+  }
 
   // Whoever clears it sends it, so that it never goes twice.
   let isMine = false
@@ -366,31 +423,40 @@ export async function noteSent($: EngineInterface) {
 
 type Stopped = {
   last_assistant_message?: string
-  background_tasks?: readonly { type: string }[]
+  background_tasks?: readonly { id: string; type: string }[]
   session_crons?: readonly { recurring: boolean }[]
 }
 
 const replyOf = (e: Stopped) => (e.last_assistant_message ?? '').trim()
 
+// What still runs that Claude may be waiting for: a server left on is not.
+async function tasksOf($: EngineInterface, e: Stopped) {
+  const known = await read($, leftOn)
+  return (e.background_tasks ?? []).filter(task => !known.includes(task.id))
+}
+
 // The agent stopped of itself. While the person sleeps it is sent on with a
 // word that it is alone, unless it wrote ГОТОВО, waits for work of its own, or
 // stopped twice in a row without doing anything.
 export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | null> {
-  if ((await read($, away)) === null) return null
+  if (!(await isAlone($))) return null
   const asked = questionsOf(replyOf(e))
   if (asked.length > 0) await log($, n => ({ ...n, questions: mergeQuestions(asked, n.questions) }))
   if (DONE.test(replyOf(e))) {
     await log($, n => ({ ...n, isDone: true }))
     return null
   }
-  if ((e.background_tasks?.length ?? 0) > 0 || (e.session_crons?.length ?? 0) > 0) return null
+  if ((await tasksOf($, e)).length > 0 || (e.session_crons?.length ?? 0) > 0) return null
 
   const t = await $.clock.now()
   const list = await read($, limits)
   // A spent limit is waited out, not pushed against.
-  if (spentUntil(list, t) !== null) return null
+  if (spentUntil(list, t) !== null) {
+    await waitForReset($, t, t + UNKNOWN_RESET_MS)
+    return null
+  }
   const { weekCap } = await read($, settings)
-  const week = overCap(list, weekCap)
+  const week = overCap(list, weekCap, t)
   if (week !== null && weekCap !== null) {
     await halt($, capText(week, weekCap))
     return null
@@ -417,12 +483,19 @@ export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | 
 // and so will a shell, unless that is a server left on.
 export async function turnStopped($: EngineInterface, e: Stopped) {
   const t = await $.clock.now()
-  const tasks = e.background_tasks ?? []
+  const tasks = await tasksOf($, e)
   const isDone = (await read($, away)) !== null && DONE.test(replyOf(e))
   const comesBack =
     (e.session_crons ?? []).some(cron => !cron.recurring) || tasks.some(task => task.type !== 'shell' && task.type !== 'monitor')
   const over: Work = { state: 'stopped', at: t }
   if (!isDone && comesBack) over.freeAt = PENDING
-  else if (!isDone && tasks.length > 0) over.freeAt = t + LEFT_RUNNING_MS
+  else if (!isDone && tasks.length > 0) {
+    over.freeAt = t + LEFT_RUNNING_MS
+    over.shells = tasks.map(task => task.id)
+  }
   await update($, work, () => over)
+
+  // Nothing but such a shell brings Claude back: at night it is asked then.
+  const isAwaited = over.shells !== undefined && (await isAlone($)) && !(await read($, queue)).some(item => item.isNext && !item.isHeld)
+  if (isAwaited) await goOnAt($, t + LEFT_RUNNING_MS, 'quiet')
 }

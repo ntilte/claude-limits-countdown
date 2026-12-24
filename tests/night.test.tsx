@@ -61,6 +61,7 @@ describe('switches', () => {
       away: null,
       resume: null,
       night: null,
+      at: NOW,
     })
 
     await ui.press({ key: 'set-done' })
@@ -146,21 +147,65 @@ describe('auto-continue', () => {
     expect(sent).toEqual([])
   })
 
-  test('a passing API error is tried again after 5 minutes; failing at once three times stops it', async ($, on) => {
+  test('a passing API error is tried again, after a longer pause each time it fails at once', async ($, on) => {
     const { skip } = world(on, LIMITS, modes({ autoContinue: true }))
     const { sent } = composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
-    for (let round = 1; round <= 3; round += 1) {
+    for (const [i, pause] of ['5 мин', '15 мин', '30 мин', '1 ч', '1 ч'].entries()) {
       await $.classic.StopFailure({ error: 'overloaded' })
-      expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после ошибки через 5 мин')
-      await skip(6 * MIN)
-      expect(sent).toHaveLength(round)
+      expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe(`Продолжу после ошибки через ${pause}`)
+      // A notification whose turn fails too is no second failure of the same continuation.
+      await $.turn.start({ text: '', turnId: 'turn' })
+      await $.classic.StopFailure({ error: 'overloaded' })
+      expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe(`Продолжу после ошибки через ${pause}`)
+      await skip(61 * MIN)
+      expect(sent).toHaveLength(i + 1)
     }
+  })
+
+  test('fifty continuations with nobody looking are enough', async ($, on) => {
+    const night = { since: NOW, resumes: 50, nudges: 0, sent: 0, refusals: 0, questions: [] }
+    const { skip } = world(on, LIMITS, modes({ autoContinue: true, night }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
     await $.classic.StopFailure({ error: 'overloaded' })
-    expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /подряд упал/ })).toBeDefined()
+    await skip(6 * MIN)
+    expect(sent).toEqual([])
+    expect(await ui.find({ type: 'Text', text: /^Продолжал 50 раз/ })).toBeDefined()
+  })
+
+  test('a 429 that is not the usage limit is a passing error, not hours of waiting', async ($, on) => {
+    world(on, LIMITS, modes({ autoContinue: true }))
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.classic.StopFailure({
+      error: 'rate_limit',
+      last_assistant_message: 'API Error: Server is temporarily limiting requests (not your usage limit)',
+    })
+    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после ошибки через 5 мин')
+  })
+
+  test('a week past its cap that resets before the session does stops nothing', async ($, on) => {
+    const { skip } = world(
+      on,
+      [
+        { kind: 'five_hour', percentUsed: 100, resetsAt: '2026-10-16T20:00:00Z' },
+        { kind: 'seven_day', percentUsed: 92, resetsAt: '2026-10-16T19:00:00Z' },
+      ],
+      modes({ autoContinue: true }),
+    )
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await skip(180 * MIN)
+    expect(sent).toEqual([RESUMED])
   })
 
   test('a helper that died of the limit is not the main turn', async ($, on) => {
@@ -234,7 +279,7 @@ describe('«Я спать»', () => {
     await ui.press({ key: 'sleep' })
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE), expect.stringMatching(DAY_NOTE)])
-    expect(store['mode:one']).toMatchObject({ away: null })
+    expect(store['mode:one']).toBeUndefined() // nothing worth keeping on disk
   })
 
   test('in the first hour the person still sets up the night; later their message ends it', async ($, on) => {
@@ -346,7 +391,7 @@ describe('«Я спать»', () => {
 
     expect((await turn($, { reply: 'Сделал половину. Продолжить?' })).block).toMatch(/^Пользователь спит/)
     expect((await finish($, { reply: 'Всё сделано.\n\n**ГОТОВО**' })).block).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 подталкивание, Claude написал ГОТОВО')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 подталкивание, Claude сделал всё, что мог без тебя')
   })
 
   test('one that stops twice doing nothing is let be', async ($, on) => {
@@ -383,26 +428,90 @@ describe('«Я спать»', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
+    expect((await ui.find({ type: 'Text', text: /^Claude сейчас ничего не делает/ }))?.text).toMatch(/На запросы разрешений отвечу «нет»/)
+    await $.turn.start({ text: '', turnId: 'turn' })
     expect(await ui.find({ type: 'Text', text: /^Этот чат спрашивает разрешения/ })).toBeDefined()
   })
 
-  test('a session 0.10 left autonomous sleeps until the person writes', async ($, on) => {
-    const { told } = world(on, LIMITS, {
-      'mode:one': {
-        settings: { autoContinue: true, autonomous: true, weekCap: null },
-        resume: null,
-        night: { since: NOW - 60 * MIN, resumes: 1, nudges: 0, questions: [], isDone: true },
-      },
-    })
+  test('Claude stopping of itself with the limit spent goes on after the reset', async ($, on) => {
+    const { skip } = world(on, SPENT_SESSION, modes({ away: ASLEEP }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    expect((await turn($, { reply: 'Половина готова, лимит кончился. Продолжить?' })).block).toBeUndefined()
+    await skip(180 * MIN)
+    expect(sent).toEqual([RESUMED])
+  })
+
+  test('a server left on: asked after an hour, and no longer waited for', async ($, on) => {
+    const { skip } = world(on, LIMITS, modes({ away: ASLEEP }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    const tasks = [{ type: 'shell' }]
+
+    expect((await turn($, { reply: 'Сервер запущен. Продолжить?', tasks })).block).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^Проверю/ }))?.text).toBe('Проверю фоновую работу через 1 ч')
+    await skip(61 * MIN)
+    expect(sent).toEqual([expect.stringMatching(/^Фоновая работа идёт уже час/)])
+    expect((await turn($, { reply: 'Это сервер. Продолжить?', tasks })).block).toMatch(/^Пользователь спит/)
+  })
+
+  test('only the word by itself is ГОТОВО', async ($, on) => {
+    world(on, LIMITS, modes({ away: ASLEEP }))
+    composer(on)
+    await $.session.start(START)
+
+    for (const reply of ['Осталось две страницы, поэтому пока не пишу ГОТОВО.', 'Страница 3 ещё НЕ ГОТОВО', 'Соберётся, проверю и напишу ГОТОВО.']) {
+      expect((await turn($, { reply })).block).toBeDefined()
+    }
+    for (const reply of ['Сделал.\n\nГОТОВО', 'Сделал.\n**ГОТОВО.**', 'Сделал.\n\n«ГОТОВО» ✅', 'Всё собрал. ГОТОВО']) {
+      expect((await turn($, { reply })).block).toBeUndefined()
+    }
+  })
+
+  test('after Stop nothing is done or said in the person’s place until they write', async ($, on) => {
+    world(on, LIMITS, modes({ away: ASLEEP }))
     composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await $.session.stop({ isTurnRunning: true, source: 'user' })
 
+    // A shell of the stopped turn ends and wakes Claude.
+    expect((await turn($, { reply: 'Меня остановили, жду.' })).block).toBeUndefined()
+    expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [QUESTION] })).deny).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /^Claude остановлен: ночью сам не продолжу/ })).toBeDefined()
+
+    await say($, 'Ладно, продолжай')
+    expect((await turn($, { reply: 'Продолжить?' })).block).toBeDefined()
+  })
+
+  test('a message written in the first hour and handed over after it still sets up the night', async ($, on) => {
+    const { skip, told } = world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'sleep' })
+    await skip(50 * MIN)
+    await $.tool.call({ tool: 'Bash', command: 'long' })
+    await skip(20 * MIN)
+
+    await $.prompt.submit({ text: 'И поищи звуки', origin: { kind: 'composer' }, turnId: 'turn', wait: false })
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 продолжение, Claude написал ГОТОВО')
-    await say($, 'Привет')
-    expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
-    expect(told()).toEqual([expect.stringMatching(DAY_NOTE)])
+    expect(told()).toHaveLength(1)
+  })
+
+  test('questions nobody has read outlive a second press and a word in the first hour', async ($, on) => {
+    world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'sleep' })
+    await turn($, { reply: '## Вопросы на потом\n1. Удалить кэш?\n\nГОТОВО' })
+    await ui.press({ key: 'sleep' })
+    await ui.press({ key: 'sleep' })
+    await say($, 'И ещё одно')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 вопрос на потом')
   })
 })
 
@@ -432,11 +541,16 @@ describe('questions for the morning', () => {
     expect(questionsOf('**Вопросы на потом:**\nНужна ли вторая страница?\n\nГОТОВО')).toEqual(['Нужна ли вторая страница?'])
     expect(questionsOf('**Вопросы на потом:** нет.\n\nГОТОВО')).toEqual([])
     expect(questionsOf('Claude пишет «Вопросы на потом» прямо в ответе.\n1. Раз')).toEqual([])
+    expect(questionsOf('### 4. ❓ Вопросы на потом\n\n1. **Кэш.**\n\n   Удалить его?\n\n2. Нужен ли звук?\nГОТОВО')).toEqual(['Кэш. Удалить его?', 'Нужен ли звук?'])
+    expect(questionsOf('## Вопросы на потом\n\n- Нет.\n\nГОТОВО')).toEqual([])
+    expect(questionsOf('## Вопросы на потом\n1. Удалить кэш?\n\nВопросы на потом собрал выше.\n\nГОТОВО')).toEqual(['Удалить кэш?'])
   })
 
   test('the same one in other words is not asked twice; the newest list leads', async () => {
     expect(isSameQuestion('Иконка корзины в шапке похожа на ведро. Перерисовать?', 'Перерисовать иконку корзины?')).toBe(true)
     expect(isSameQuestion('Сделать заголовок страницы заметнее?', 'Сделать кнопку оплаты и меню крупнее?')).toBe(false)
+    expect(isSameQuestion('Влить ветку covers в main?', 'Влить ветку render в main?')).toBe(false)
+    expect(isSameQuestion('Удалить версию 1.2?', 'Удалить версию 1.3?')).toBe(false)
     expect(mergeQuestions(['Сделать заголовок заметнее?', 'Страницу 12 переписать?'], ['Удалить старые картинки?', 'Заголовок почти не виден. Сделать его крупнее и заметнее?'])).toEqual([
       'Сделать заголовок заметнее?',
       'Страницу 12 переписать?',
@@ -453,7 +567,7 @@ describe('questions for the morning', () => {
     await turn($, { reply: 'Ещё одно дело.\n\n## Вопросы на потом\n1. Страницу 12 переписать?\n\nГОТОВО' })
     await skip(480 * MIN)
 
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 3 вопроса на потом, Claude написал ГОТОВО')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 3 вопроса на потом, Claude сделал всё, что мог без тебя')
     await ui.press({ key: 'night-questions' })
     expect((await ui.findAll({ type: 'Text', text: /^\d\. / })).map(t => t.text)).toEqual([
       '1. Страницу 12 переписать?',
@@ -476,7 +590,7 @@ describe('limits as Claude sees them', () => {
   const at = (percentUsed: number, resetsAt = '2026-10-16T20:00:00Z') => [{ kind: 'five_hour', percentUsed, resetsAt }]
 
   test('goes with the person’s message once the limit is near', async ($, on) => {
-    const { told } = world(on, at(79))
+    const { told } = world(on, at(89))
     composer(on)
     await $.session.start(START)
     await say($, 'Сделай ролик')
@@ -486,9 +600,9 @@ describe('limits as Claude sees them', () => {
     expect(told()).toEqual([])
     await say($, 'И ещё один')
     expect(told()).toEqual([
-      'Лимиты подписки пользователя на исходе: окно 5 часов на 92% (сброс через 2 ч 54 мин). ' +
-        'Не начинай сейчас большое (пачку помощников, длинный прогон): доведи начатое до места, где можно остановиться, и сохрани сделанное. ' +
-        'Если пользователь попросит большое, скажи ему об этом и предложи начать после сброса. ' +
+      'Лимиты подписки пользователя на исходе: окно 5 часов на 92% (сброс через 2 ч 54 мин). После сброса это предупреждение не действует. ' +
+        'Начатое продолжай как обычно и качество не урезай, только сохраняй сделанное по ходу. ' +
+        'Перед действительно большим (пачка помощников, прогон на часы) один раз скажи пользователю, сколько осталось, и пусть решит он. ' +
         'Если лимит кончится, работа встанет, пока пользователь не напишет сам.',
     ])
     await say($, 'Спасибо')
@@ -502,27 +616,44 @@ describe('limits as Claude sees them', () => {
       $.session.measure({ context: FILLED, rateLimits: at(percent, resetsAt), changed: ['rateLimits'] })
     await $.turn.start({ text: '', turnId: 'turn' })
 
-    for (const percent of [78, 81, 84, 89]) await measure(percent)
+    for (const percent of [80, 89, 91, 94]) await measure(percent)
     expect(told()).toEqual([expect.stringMatching(NEAR_NOTE)])
-    expect(told()[0]).toMatch(/на 81%[^]*после сброса работа продолжится сама/)
-    await measure(90)
-    await measure(97)
-    expect(told()).toHaveLength(3)
+    expect(told()[0]).toMatch(/на 91%[^]*после сброса работа продолжится сама/)
+    await measure(95)
+    expect(told()).toHaveLength(2)
     await measure(98)
-    expect(told()).toHaveLength(3)
+    expect(told()).toHaveLength(2)
 
     await measure(3, '2026-10-17T01:00:00Z')
-    await measure(83, '2026-10-17T01:00:00Z')
-    expect(told()).toHaveLength(4)
+    await measure(92, '2026-10-17T01:00:00Z')
+    expect(told()).toHaveLength(3)
   })
 
-  test('the week is told too, from 90%', async ($, on) => {
-    const { told } = world(on, [...at(10), { kind: 'seven_day', percentUsed: 93, resetsAt: '2026-10-19T23:00:00Z' }])
+  test('promises to go on only where the work will', async ($, on) => {
+    const week = { kind: 'seven_day', percentUsed: 91, resetsAt: '2026-10-19T23:00:00Z' }
+    const { told } = world(on, [...at(92), week], modes({ autoContinue: true }))
+    composer(on)
+    await $.session.start(START)
+    await say($, 'Работай') // the week is past its cap of 90%
+    expect(told()[0]).toMatch(/работа встанет/)
+
+    await $.command.run({ command: 'later', args: 'сброс Дальше по плану', ...TYPED })
+    await $.session.measure({ context: FILLED, rateLimits: [...at(96), week], changed: ['rateLimits'] })
+    await say($, 'Работай')
+    expect(told()[1]).toMatch(/после сброса работа продолжится сама/)
+  })
+
+  test('the week is told too, from 95%', async ($, on) => {
+    const week = (percentUsed: number) => [...at(10), { kind: 'seven_day', percentUsed, resetsAt: '2026-10-19T23:00:00Z' }]
+    const { told } = world(on, week(94))
     composer(on)
     await $.session.start(START)
 
     await say($, 'Привет')
-    expect(told()[0]).toMatch(/на исходе: неделя на 93% \(сброс через 3 д 5 ч\)\./)
+    expect(told()).toEqual([])
+    await $.session.measure({ context: FILLED, rateLimits: week(96), changed: ['rateLimits'] })
+    await say($, 'Дальше')
+    expect(told()[0]).toMatch(/на исходе: неделя на 96% \(сброс через 3 д 5 ч\)\./)
   })
 })
 
