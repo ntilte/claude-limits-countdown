@@ -10,7 +10,7 @@ Your Claude limits above the prompt, messages sent later, and Claude at work whi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/band-dark.png">
-  <img src="docs/band-light.png" width="760" alt="The band above the prompt: session, week and context gauges with five buttons">
+  <img src="docs/band-light.png" width="760" alt="The band above the prompt: session, week and context gauges with six buttons">
 </picture>
 
 </div>
@@ -33,6 +33,7 @@ Then type `/reload-plugins` in the chats that are already open. You need a Claud
 | **Context** | How full the window is, with a button to compact it. |
 | **Send later** | Messages that go at a set time, once Claude is done, or after a reset. Screenshots too. |
 | **Usage** | Tokens spent and left, and a warning when the limit itself has changed. |
+| **Permissions** | A lock that shows what Claude may do and opens the list of modes. |
 | **Night mode** | One press of ☾, and Claude works alone until morning. |
 
 ## Send later
@@ -71,6 +72,19 @@ Anthropic does not publish the size of a limit, only the percentage used. The mo
 - Sizes are compared in dollars at API prices, because most tokens are cheap re-reads of the conversation. You are not charged this money.
 - Comparing starts after three sessions or one week. A change of about 1.5 times is reported on its own.
 - Claude on the web, on a phone or on another computer spends the same limit unseen, so the limit then looks smaller than it is.
+
+## When a limit runs out
+
+Claude is told about the limit only near its end, so that it does not hurry through the work.
+
+- From 90% of the session (95% of the week) it hears that this is no deadline: keep the quality and save as you go.
+- From 96% it finishes the current step, writes what is done and what is left, and pauses. A minute after the reset the mod asks it to go on, with a full limit.
+
+The mod goes on by itself in night mode or with “Continue after a limit” turned on in the settings.
+
+## Permissions
+
+The lock shows the mode of the chat; an open orange one means full access. A mod cannot change the mode, Claude Code allows only you to do that. A press puts `/permissions` into the empty prompt box: press Enter and pick. In Claude Desktop, Ctrl+Shift+M opens the same list.
 
 ## Night mode
 

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { Away, ModeSettings, Night, Resume, Work } from '../types'
-import { isNews, nearLimits, nextReset, overCap, plain, spentUntil, warnedOf } from './limits'
+import { isLastStep, isNews, nearLimits, nextReset, overCap, plain, spentUntil, warnedOf } from './limits'
 import { DAY_NOTE, NIGHT_NOTE, NO_MORE_ALONE, NUDGE, nearNote, questionsNote, tell } from './notes'
 import { mergeQuestions, questionsOf } from './questions'
 import { AFTER_RESET_MS, claim, LATE_MS, MIN_MS, NO_SETTINGS, NO_STREAK, NO_WORK, PENDING, PRESSED, SETTLING_MS, sessionKey } from './state'
@@ -44,6 +44,8 @@ export const CAPS: readonly (number | null)[] = [80, 90, 95, null]
 // The word on a line of its own, or a last sentence of one word: «пока не пишу
 // ГОТОВО» is not it.
 const DONE = /(?:^|\n|[.!?…]\s)[^\p{L}\p{N}\n]*(?:ГОТОВО|DONE)[^\p{L}\p{N}]*$/u
+// The same of the pause that Claude is asked for as a window runs out.
+const PAUSED = /(?:^|\n|[.!?…]\s)[^\p{L}\p{N}\n]*ПАУЗА[^\p{L}\p{N}]*$/u
 // The API's own word that a 429 is a passing one, with the limits not at fault.
 const NOT_THE_LIMIT = /not your usage limit/i
 
@@ -483,6 +485,14 @@ async function tasksOf($: EngineInterface, e: Stopped) {
   return (e.background_tasks ?? []).filter(task => !known.includes(task.id))
 }
 
+// Claude put the work off till the reset, as it was asked to near the end of a
+// window: one that was still running as this turn began, and not an old one.
+async function isPaused($: EngineInterface, e: Stopped): Promise<boolean> {
+  if (!PAUSED.test(replyOf(e)) || (await read($, isStopped)) || !(await goesOn($))) return false
+  const told = (await read($, warned)).five_hour
+  return told !== undefined && isLastStep({ ...told, kind: 'five_hour' }) && told.resetsAt > (await read($, work)).at
+}
+
 // The agent stopped of itself. While the person sleeps it is sent on with a
 // word that it is alone, unless it wrote ГОТОВО, waits for work of its own, or
 // stopped twice in a row without doing anything.
@@ -494,6 +504,7 @@ export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | 
     await log($, n => ({ ...n, isDone: true }))
     return null
   }
+  if (await isPaused($, e)) return null
   if ((await tasksOf($, e)).length > 0 || (e.session_crons?.length ?? 0) > 0) return null
 
   const t = await $.clock.now()
@@ -532,6 +543,8 @@ export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | 
 // and so will a shell, unless that is a server left on.
 export async function turnStopped($: EngineInterface, e: Stopped) {
   const t = await $.clock.now()
+  const isPause = await isPaused($, e)
+  const resetsAt = (await read($, warned)).five_hour?.resetsAt ?? 0
   const tasks = await tasksOf($, e)
   const isDone = (await read($, away)) !== null && DONE.test(replyOf(e))
   const comesBack =
@@ -543,6 +556,7 @@ export async function turnStopped($: EngineInterface, e: Stopped) {
     over.shells = tasks.map(task => task.id)
   }
   await update($, work, () => over)
+  if (isPause) return resetsAt > t ? waitForReset($, t, resetsAt + AFTER_RESET_MS) : goOnAt($, t + AFTER_RESET_MS, 'limit')
 
   // Nothing but such a shell brings Claude back: at night it is asked then.
   const isAwaited = over.shells !== undefined && (await isAlone($)) && !(await read($, queue)).some(item => item.isNext && !item.isHeld)

@@ -46,9 +46,9 @@ describe('switches', () => {
     expect((await ui.find({ key: 'settings' }))?.props.variant).toBeUndefined()
     await ui.press({ key: 'settings' })
     expect((await ui.findAll({ type: 'Button' })).slice(5).map(button => button.text)).toEqual([
+      'Готово',
       '○ Продолжать после лимита',
       'Потолок недели: нет',
-      'Готово',
     ])
 
     await ui.press({ key: 'set-continue' })
@@ -667,7 +667,7 @@ describe('limits as Claude sees them', () => {
     await say($, 'И ещё один')
     expect(told()).toEqual([
       'Лимиты подписки пользователя на исходе: окно 5 часов на 92% (сброс через 2 ч 54 мин). После сброса это предупреждение не действует. ' +
-        'Начатое продолжай как обычно и качество не урезай, только сохраняй сделанное по ходу. ' +
+        'Это не срок: не торопись и не сокращай ни работу, ни проверки, ни ответ, только сохраняй сделанное по ходу. ' +
         'Перед действительно большим (пачка помощников, прогон на часы) один раз скажи пользователю, сколько осталось, и пусть решит он. ' +
         'Если лимит кончится, работа встанет, пока пользователь не напишет сам.',
     ])
@@ -686,7 +686,9 @@ describe('limits as Claude sees them', () => {
     expect(told()).toEqual([expect.stringMatching(NEAR_NOTE)])
     expect(told()[0]).toMatch(/на 91%[^]*после сброса работа продолжится сама/)
     await measure(95)
-    expect(told()).toHaveLength(2)
+    expect(told()).toHaveLength(1)
+    await measure(96)
+    expect(told()[1]).toMatch(/сделай паузу[^]*последней строкой ПАУЗА/)
     await measure(98)
     expect(told()).toHaveLength(2)
 
@@ -706,7 +708,7 @@ describe('limits as Claude sees them', () => {
     await $.command.run({ command: 'later', args: 'сброс Дальше по плану', ...TYPED })
     await $.session.measure({ context: FILLED, rateLimits: [...at(96), week], changed: ['rateLimits'] })
     await say($, 'Работай')
-    expect(told()[1]).toMatch(/после сброса работа продолжится сама/)
+    expect(told()[1]).toMatch(/последней строкой ПАУЗА/)
   })
 
   test('the week is told too, from 95%', async ($, on) => {
@@ -720,6 +722,68 @@ describe('limits as Claude sees them', () => {
     await $.session.measure({ context: FILLED, rateLimits: week(96), changed: ['rateLimits'] })
     await say($, 'Дальше')
     expect(told()[0]).toMatch(/на исходе: неделя на 96% \(сброс через 3 д 5 ч\)\./)
+  })
+})
+
+describe('the pause at the end of a window', () => {
+  const at = (percentUsed: number, resetsAt = '2026-10-16T20:00:00Z') => [{ kind: 'five_hour', percentUsed, resetsAt }]
+  const PAUSE = 'Готово два раздела, остался третий.\n\nПАУЗА'
+  const RESET = Date.parse('2026-10-16T20:00:00Z') - NOW
+
+  for (const [who, kept] of [['by day', modes({ autoContinue: true, weekCap: null })], ['by night', modes({ away: ASLEEP })]] as const) {
+    test(`${who} the work goes on after the reset, once`, async ($, on) => {
+      const { skip, usage } = world(on, at(97), kept)
+      const { sent } = composer(on)
+      await $.session.start(START)
+      const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+      const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу после сброса через 2 ч 5\d мин/ })) !== undefined
+      await $.turn.start({ text: '', turnId: 'turn' })
+      await $.session.measure({ context: FILLED, rateLimits: at(97), changed: ['rateLimits'] })
+
+      expect((await finish($, { reply: PAUSE })).block).toBeUndefined()
+      expect(await waits()).toBe(true)
+      expect(sent).toEqual([])
+      usage.rateLimits = at(1, '2026-10-17T01:01:00Z')
+      await skip(RESET + 2 * MIN)
+      expect(sent).toEqual(['Лимит сбросился. Продолжай с того места, где остановился.'])
+
+      // The word repeated in the new window puts nothing off.
+      await turn($, { reply: PAUSE })
+      expect(await ui.find({ type: 'Text', text: /^Продолжу после сброса/ })).toBeUndefined()
+    })
+  }
+
+  test('a window that ran out before the turn did is gone on with at once', async ($, on) => {
+    const { skip, clock, usage } = world(on, at(97), modes({ autoContinue: true, weekCap: null }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.session.measure({ context: FILLED, rateLimits: at(97), changed: ['rateLimits'] })
+    usage.rateLimits = at(1, '2026-10-17T01:01:00Z')
+    await skip(RESET + MIN)
+    await finish($, { reply: PAUSE })
+    await clock.advance(75_000)
+    expect(sent).toHaveLength(1)
+  })
+
+  test('with nothing to go on by itself, never asked for, or stopped by hand it is only a word', async ($, on) => {
+    world(on, at(97))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу/ })) !== undefined
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.session.measure({ context: FILLED, rateLimits: at(97), changed: ['rateLimits'] })
+    await finish($, { reply: PAUSE })
+    expect(await waits()).toBe(false)
+
+    await ui.press({ key: 'settings' })
+    await ui.press({ key: 'set-continue' })
+    await $.turn.start({ text: '', turnId: 'turn' })
+    await $.session.stop({ isTurnRunning: true, source: 'user' })
+    await finish($, { reply: PAUSE })
+    expect(await waits()).toBe(false)
+    expect(sent).toEqual([])
   })
 })
 

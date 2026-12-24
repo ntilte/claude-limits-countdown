@@ -25,6 +25,8 @@ const ICONS = {
   money:
     '<rect x="-2.4" y="2" width="20.8" height="12" rx="2.2"/>' +
     '<path d="M9.9 6.3C9.6 5.7 8.9 5.4 8 5.4c-1.1 0-1.9.5-1.9 1.3C6.1 8.5 10 7.5 10 9.3c0 .8-.9 1.3-2 1.3-1 0-1.8-.4-2.1-1M8 4.3v1M8 10.7v1M.9 8h.01M15.1 8h.01"/>',
+  lock: '<rect x="3" y="7" width="10" height="7" rx="1.8"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2"/>',
+  unlock: '<rect x="3" y="7" width="10" height="7" rx="1.8"/><path d="M5.2 7V4.6a2.8 2.8 0 0 1 5.4-1"/>',
   moon: '<path d="M13.6 9.8A6 6 0 0 1 6.2 2.4a6 6 0 1 0 7.4 7.4Z"/>',
   gear: `<path d="M${teeth}Z"/><circle cx="8" cy="8" r="2"/>`,
   send: '<path d="M8 13V3.4M4 7.2l4-4 4 4"/>',

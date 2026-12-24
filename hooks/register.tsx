@@ -124,8 +124,18 @@ const PRESETS: readonly (readonly [number, string])[] = [
   [120, '2 ч'],
 ]
 const RESUME_LINE = { limit: 'Продолжу после сброса', error: 'Продолжу после ошибки', quiet: 'Проверю фоновую работу' } as const
-// The permission modes that put questions to the person.
+// The permission modes, as the lock names them, and those that put questions to
+// the person. A mod may read the mode and never set it: the app's own list does.
+const ACCESS: Record<string, string | undefined> = {
+  default: 'на всё спрашивает',
+  acceptEdits: 'файлы правит сам, на остальное спрашивает',
+  plan: 'только составляет план',
+  auto: 'автоматический',
+  dontAsk: 'не спрашивает, лишнее отклоняет',
+  bypassPermissions: 'полный, без вопросов',
+}
 const ASKING = new Set(['default', 'acceptEdits', 'plan'])
+const ACCESS_LIST = '/permissions'
 
 const plainContext = ({ tokens, window, percent }: SessionContextUsage): Context => ({
   window,
@@ -288,11 +298,18 @@ async function tick($: EngineInterface) {
 const NARROW = 50
 const NARROWEST = 38
 const WIDE = 72
-const TILES = 30
+const TILES = 35
 const METER = 13
 const METER_LEAST = 8
 // A column on the desktop, in pixels: a digit of its font.
 const CELL_PX = 8.9
+// The widest a list of choices gets, in columns.
+const PANEL = 56
+const CELL = { off: '#8080802E', under: '#8080804D', on: '#5B9DF04D' } as const
+
+type Choice = { key: string; label: string; onPress: () => unknown; isOn?: boolean }
+// One thing the band asks: what, the ways to answer in rows, the way out.
+type Question = { title: RenderElement; rows: readonly (readonly Choice[])[]; input?: RenderElement; close?: Choice }
 
 // The app heads every message a mod keeps back with a red "Prompt blocked by a
 // hook", and the words under it are all the mod has a say in.
@@ -605,9 +622,37 @@ export const register: Register = on => {
         </Box>
       )
     }
-    // The app sets the lines of a row of buttons close; in a Box each, they
-    // keep the row's own gap.
-    const spaced = (row: readonly RenderElement[]) => row.map((child, i) => <Box key={`choice-${i}`}>{child}</Box>)
+    // What is said on the left, what can be done about it as pictures on the right.
+    const line = (key: string, text: RenderElement, ...actions: readonly (RenderElement | never[])[]) => (
+      <Box key={key} flexDirection="row" alignItems="center" columnGap={1} width="100%">
+        <Box flexGrow={1} flexShrink={1}>{text}</Box>
+        {actions}
+      </Box>
+    )
+    // Buttons abreast, each as wide as the next, from edge to edge. The app cuts
+    // a button down to the cell it is in, so its own width is only the most of it.
+    const cells = (key: string, row: readonly Choice[]) => (
+      <Box key={key} flexDirection="row" justifyContent="space-between" width="100%">
+        {row.map(({ key, label, onPress, isOn = false }) => (
+          <Box key={`${key}-cell`} width={`${Math.floor((100 - (row.length - 1) * 2) / row.length)}%`}>
+            <Button key={key} label={label} plain {...(isOn ? { variant: 'primary' as const } : {})} onPress={onPress}>
+              <Box
+                flexDirection="row"
+                justifyContent="center"
+                paddingX={0}
+                paddingY={0.3}
+                width={PANEL}
+                borderStyle="round"
+                backgroundColor={isOn ? CELL.on : CELL.off}
+                hover={{ backgroundColor: isOn ? CELL.on : CELL.under }}
+              >
+                <Text size="footnote" wrap="truncate-end">{label}</Text>
+              </Box>
+            </Button>
+          </Box>
+        ))}
+      </Box>
+    )
     const picking = await read($, isPicking)
     const typing = await read($, isTyping)
     const setting = await read($, isSetting)
@@ -661,35 +706,35 @@ export const register: Register = on => {
             ...(log.questions.length > 0 ? [`${plural(log.questions.length, 'вопрос', 'вопроса', 'вопросов')} на потом`] : []),
             ...(log.isDone ? ['Claude сделал всё, что мог без тебя'] : []),
           ]
+    const nightText = (
+      <Text color={nightParts.length > 0 ? 'suggestion' : 'warning'} weight="bold">
+        {nightParts.length > 0 ? `Пока тебя не было: ${nightParts.join(', ')}` : (log?.stop ?? '')}
+      </Text>
+    )
+    const seeNight = async () => {
+      await update($, isShowingQuestions, () => false)
+      await clearNight($)
+    }
+    const questionsLabel = showingQuestions ? 'Скрыть вопросы' : 'Вопросы'
+    const flipQuestions = () => update($, isShowingQuestions, shown => !shown)
+    const hasQuestions = log !== null && log.questions.length > 0
     const nightBox =
       log === null || (nightParts.length === 0 && log.stop === undefined) ? (
         []
       ) : (
-        <Box key="night" flexDirection="column" alignItems="center" rowGap={1} width="100%">
-          <Box key="night-row" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2} rowGap={1}>
-            <Text color={nightParts.length > 0 ? 'suggestion' : 'warning'} weight="bold">
-              {nightParts.length > 0 ? `Пока тебя не было: ${nightParts.join(', ')}` : (log.stop ?? '')}
-            </Text>
-            {log.questions.length > 0 ? (
-              <Button
-                key="night-questions"
-                label={showingQuestions ? 'Скрыть вопросы' : 'Вопросы'}
-                dimColor
-                onPress={() => update($, isShowingQuestions, shown => !shown)}
-              />
-            ) : (
-              []
-            )}
-            <Button
-              key="night-ok"
-              label="Понятно"
-              dimColor
-              onPress={async () => {
-                await update($, isShowingQuestions, () => false)
-                await clearNight($)
-              }}
-            />
-          </Box>
+        <Box key="night" flexDirection="column" alignItems={Svg === undefined ? 'center' : 'stretch'} rowGap={Svg === undefined ? 1 : 0.6} width="100%">
+          {Svg === undefined ? (
+            <Box key="night-row" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2}>
+              {nightText}
+              {hasQuestions ? <Button key="night-questions" label={questionsLabel} dimColor onPress={flipQuestions} /> : []}
+              <Button key="night-ok" label="Понятно" dimColor onPress={seeNight} />
+            </Box>
+          ) : (
+            [
+              line('night-row', nightText, tile('night-ok', 'cancel', 'Понятно', 'Понятно, убрать', seeNight, { isSmall: true })),
+              hasQuestions ? cells('night-ask', [{ key: 'night-questions', label: questionsLabel, onPress: flipQuestions }]) : [],
+            ].flat()
+          )}
           {nightParts.length > 0 && log.stop !== undefined ? (
             <Text key="night-stop" color="warning" weight="bold">
               {log.stop}
@@ -709,19 +754,27 @@ export const register: Register = on => {
         </Box>
       )
 
+    const resumeText = (
+      <Text color="suggestion" tabular weight="bold">
+        {pending === null || pending.at <= t ? 'Продолжаю…' : `${RESUME_LINE[pending.why]} ${formatIn(pending.at - t)}`}
+      </Text>
+    )
     const resumeBox =
       pending === null ? (
         []
-      ) : (
-        <Box key="resume" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2} rowGap={1}>
-          <Text color="suggestion" tabular weight="bold">
-            {pending.at <= t
-              ? 'Продолжаю…'
-              : `${RESUME_LINE[pending.why]} ${formatIn(pending.at - t)}`}
-          </Text>
+      ) : Svg === undefined ? (
+        <Box key="resume" flexDirection="row" alignItems="center" columnGap={2}>
+          {resumeText}
           <Button key="resume-now" label="Сейчас" dimColor onPress={() => resumeDue($, true)} />
           <Button key="resume-cancel" label="Отмена" dimColor onPress={() => void cancelResume($)} />
         </Box>
+      ) : (
+        line(
+          'resume',
+          resumeText,
+          tile('resume-now', 'send', 'Сейчас', 'Продолжить сейчас', () => resumeDue($, true), { isSmall: true }),
+          tile('resume-cancel', 'cancel', 'Отмена', 'Не продолжать', () => void cancelResume($), { isSmall: true }),
+        )
       )
 
     // Each waiting message on a row of its own, the rows laid out as a table:
@@ -730,31 +783,30 @@ export const register: Register = on => {
     // between them.
     const rows = items.slice(0, SHOWN).map(item => {
       const when = whenOf(items, item, t)
-      const line =
+      const said =
         item.isHeld || item.isNext || item.waitsFor !== undefined || item.after !== undefined
           ? `${capitalized(when)}: ${titleOf(item)}`
           : item.dueAt <= t
             ? `${isBusy ? 'Отправлю, когда Claude закончит' : 'Отправляю'}: ${titleOf(item)}`
             : `Отправлю ${when}: ${titleOf(item)}`
-      return (
+      const text = (
+        <Text color={item.isHeld ? 'warning' : 'suggestion'} tabular weight="bold">
+          {said}
+        </Text>
+      )
+      return Svg === undefined ? (
         <Box key={`later-item-${item.id}`} flexDirection="row" alignItems="center" columnGap={2}>
-          <Box flexGrow={1}>
-            <Text color={item.isHeld ? 'warning' : 'suggestion'} tabular weight="bold">
-              {line}
-            </Text>
-          </Box>
-          {isNarrow ? (
-            [
-              tile(`later-now-${item.id}`, 'send', 'Сейчас', 'Отправить сейчас', () => sendNow(item.id), { isSmall: true }),
-              tile(`later-cancel-${item.id}`, 'cancel', 'Отменить', 'Отменить, текст вернётся в поле', () => takeBack($, item.id), { isSmall: true }),
-            ]
-          ) : (
-            [
-              <Button key={`later-now-${item.id}`} label="Сейчас" dimColor onPress={() => sendNow(item.id)} />,
-              <Button key={`later-cancel-${item.id}`} label="Отменить" dimColor onPress={() => takeBack($, item.id)} />,
-            ]
-          )}
+          <Box flexGrow={1}>{text}</Box>
+          <Button key={`later-now-${item.id}`} label="Сейчас" dimColor onPress={() => sendNow(item.id)} />
+          <Button key={`later-cancel-${item.id}`} label="Отменить" dimColor onPress={() => takeBack($, item.id)} />
         </Box>
+      ) : (
+        line(
+          `later-item-${item.id}`,
+          text,
+          tile(`later-now-${item.id}`, 'send', 'Сейчас', 'Отправить сейчас', () => sendNow(item.id), { isSmall: true }),
+          tile(`later-cancel-${item.id}`, 'cancel', 'Отменить', 'Отменить, текст вернётся в поле', () => takeBack($, item.id), { isSmall: true }),
+        )
       )
     })
     const queueBox =
@@ -762,7 +814,7 @@ export const register: Register = on => {
         []
       ) : (
         <Box key="later-queue" flexDirection="column" alignItems="center" rowGap={1} width="100%">
-          <Box key="later-list" flexDirection="column" alignItems="stretch" rowGap={1}>
+          <Box key="later-list" flexDirection="column" alignItems="stretch" rowGap={Svg === undefined ? 1 : 0.6} {...(Svg === undefined ? {} : { width: '100%' })}>
             {rows}
           </Box>
           {items.length > SHOWN ? (
@@ -793,16 +845,22 @@ export const register: Register = on => {
     const account = await read($, spent)
     const windows = (['five_hour', 'seven_day'] as const).flatMap(kind => windowOf(account, list, kind) ?? [])
     const news = windows.filter(window => isUntold(account, window))
+    const newsText = (
+      <Text color="warning" weight="bold">
+        {`Похоже, лимит изменился: ${news.map(window => `${LIMIT_NAME[window.kind]} ${formatRatio(ratioOf(account, window) ?? 1)}`).join(', ')}`}
+      </Text>
+    )
+    const seeNews = () => void noteSeen($, list)
     const newsBox =
       news.length === 0 ? (
         []
-      ) : (
-        <Box key="spent-news" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={2} rowGap={1}>
-          <Text color="warning" weight="bold">
-            {`Похоже, лимит изменился: ${news.map(window => `${LIMIT_NAME[window.kind]} ${formatRatio(ratioOf(account, window) ?? 1)}`).join(', ')}`}
-          </Text>
-          <Button key="spent-seen" label="Понятно" dimColor onPress={() => void noteSeen($, list)} />
+      ) : Svg === undefined ? (
+        <Box key="spent-news" flexDirection="row" alignItems="center" columnGap={2}>
+          {newsText}
+          <Button key="spent-seen" label="Понятно" dimColor onPress={seeNews} />
         </Box>
+      ) : (
+        line('spent-news', newsText, tile('spent-seen', 'cancel', 'Понятно', 'Понятно, убрать', seeNews, { isSmall: true }))
       )
     const isSpentShown = await read($, isShowingSpent)
     const hasLimits = list.some(({ kind }) => LIMIT_NAME[kind] !== undefined)
@@ -857,82 +915,80 @@ export const register: Register = on => {
         </Box>
       )
 
-    const toggle = (key: string, isOn: boolean, label: string, flip: () => Promise<void>) => (
-      <Button key={key} label={`${isOn ? '✓' : '○'} ${label}`} {...(isOn ? { variant: 'primary' as const } : { dimColor: true })} onPress={flip} />
-    )
-
     // The question that is open, if one is: the switches, a message to write, a time.
-    const asking = setting
-      ? [
-          toggle('set-continue', switches.autoContinue, 'Продолжать после лимита', () =>
-            setSettings($, s => ({ ...s, autoContinue: !s.autoContinue })),
-          ),
-          <Button
-            key="set-cap"
-            label={`Потолок недели: ${switches.weekCap === null ? 'нет' : `${switches.weekCap}%`}`}
-            dimColor
-            onPress={() => setSettings($, s => ({ ...s, weekCap: CAPS[(CAPS.indexOf(s.weekCap) + 1) % CAPS.length] ?? null }))}
-          />,
-          <Button key="set-done" label="Готово" dimColor onPress={() => update($, isSetting, () => false)} />,
-        ]
+    const continues: Choice = {
+      key: 'set-continue',
+      label: `${switches.autoContinue ? '✓' : '○'} Продолжать после лимита`,
+      isOn: switches.autoContinue,
+      onPress: () => setSettings($, s => ({ ...s, autoContinue: !s.autoContinue })),
+    }
+    const capped: Choice = {
+      key: 'set-cap',
+      label: `Потолок недели: ${switches.weekCap === null ? 'нет' : `${switches.weekCap}%`}`,
+      onPress: () => setSettings($, s => ({ ...s, weekCap: CAPS[(CAPS.indexOf(s.weekCap) + 1) % CAPS.length] ?? null })),
+    }
+    const cancel: Choice = { key: 'later-cancel', label: 'Отмена', onPress: () => void closePicker($) }
+    const events: Choice[] = [
+      ...(isBusy || hasNext(items)
+        ? [{ key: 'later-next', label: hasNext(items) ? 'следом' : 'когда закончит', onPress: () => pick($, { isNext: true }) }]
+        : []),
+      ...(cycle === 1 && reset === null
+        ? []
+        : [
+            {
+              key: 'later-reset',
+              label: cycle > 1 ? ordinalReset(cycle) : reset?.kind.startsWith('seven_day') ? 'после сброса недели' : 'после сброса',
+              onPress: () => pick($, { isReset: true }),
+            },
+          ]),
+    ]
+    const times: Choice[] = [
+      ...PRESETS.map(([minutes, label]) => ({ key: `later-${minutes}`, label, onPress: () => pick($, { ms: minutes * MIN_MS }) })),
+      { key: 'later-other', label: 'другое', onPress: () => update($, isTyping, () => true) },
+    ]
+    const asking: Question | null = setting
+      ? {
+          title: <Text key="set-title" dimColor weight="bold">Настройки этого чата</Text>,
+          rows: isNarrow ? [[continues], [capped]] : [[continues, capped]],
+          close: { key: 'set-done', label: 'Готово', onPress: () => update($, isSetting, () => false) },
+        }
       : choice !== null
-        ? [
-            <Text key="later-armed" color="suggestion" weight="bold">
-              {`${choice.isWritten ? 'Нажми Enter — сообщение' : 'Напиши сообщение —'} ${goesWhen(items, choice, t)}`}
-            </Text>,
-            <Button key="later-cancel" label="Отмена" dimColor onPress={() => void closePicker($)} />,
-          ]
+        ? {
+            title: (
+              <Text key="later-armed" color="suggestion" weight="bold">
+                {`${choice.isWritten ? 'Нажми Enter — сообщение' : 'Напиши сообщение —'} ${goesWhen(items, choice, t)}`}
+              </Text>
+            ),
+            rows: [],
+            close: cancel,
+          }
         : picking && typing
-          ? [
-              ...(isNarrow ? [] : [<Text key="later-ask" dimColor weight="bold">Через</Text>]),
-              <Input key="later-custom" placeholder="90 мин, 2ч, 1ч30м" submitLabel="ок" onSubmit={value => void custom(value)} />,
-              <Button key="later-back" label="Назад" dimColor onPress={() => update($, isTyping, () => false)} />,
-            ]
+          ? {
+              title: <Text key="later-ask" dimColor weight="bold">Через сколько отправить?</Text>,
+              rows: [],
+              input: <Input key="later-custom" placeholder="90 мин, 2ч, 1ч30м" submitLabel="ок" onSubmit={value => void custom(value)} />,
+              close: { key: 'later-back', label: 'Назад', onPress: () => update($, isTyping, () => false) },
+            }
           : picking
-            ? [
-                <Text key="later-ask" dimColor weight="bold">Когда отправить?</Text>,
-                ...(isBusy || hasNext(items)
-                  ? [
-                      <Button
-                        key="later-next"
-                        label={hasNext(items) ? 'следом' : 'когда закончит'}
-                        onPress={() => pick($, { isNext: true })}
-                      />,
-                    ]
-                  : []),
-                ...PRESETS.map(([minutes, label]) => (
-                  <Button key={`later-${minutes}`} label={label} onPress={() => pick($, { ms: minutes * MIN_MS })} />
-                )),
-                ...(cycle === 1 && reset === null
-                  ? []
-                  : [
-                      <Button
-                        key="later-reset"
-                        label={cycle > 1 ? ordinalReset(cycle) : reset?.kind.startsWith('seven_day') ? 'после сброса недели' : 'после сброса'}
-                        onPress={() => pick($, { isReset: true })}
-                      />,
-                    ]),
-                <Button key="later-other" label="другое" onPress={() => update($, isTyping, () => true)} />,
-                <Button key="later-cancel" label="Отмена" dimColor onPress={() => void closePicker($)} />,
-              ]
+            ? { title: <Text key="later-ask" dimColor weight="bold">Когда отправить?</Text>, rows: [events, times], close: cancel }
             : null
 
     // What the night will do, and the one thing worth knowing now about it.
     const settling = sleeping === null ? 0 : sleeping.since + SETTLING_MS - t
-    const asks = ASKING.has((await read($, { plugin: 'engine', key: 'mode' } as const)) ?? '')
+    const mode = (await read($, { plugin: 'engine', key: 'mode' } as const)) ?? ''
+    const asks = ASKING.has(mode)
     const advice: readonly [string, boolean] = stopped
       ? ['Claude остановлен: ночью сам не продолжу, пока что-нибудь ему не напишешь.', true]
       : settling > 0 && !isBusy && items.length === 0
         ? [`Claude сейчас ничего не делает: напиши ему задание на ночь.${asks ? ' На запросы разрешений отвечу «нет».' : ''}`, true]
         : asks
-          ? ['Этот чат спрашивает разрешения, ночью на каждое отвечу «нет». Режим можно сменить под полем ввода.', true]
+          ? ['Этот чат спрашивает разрешения, ночью на каждое отвечу «нет». Режим меняет ' + (Svg === undefined ? 'Shift+Tab.' : 'замочек.'), true]
           : settling > 0
             ? [`Ещё ${formatLeft(settling)} можно дописывать задания, потом твоё сообщение выключит режим.`, false]
             : ['Выключится само, когда напишешь.', false]
     const hint = setting ? (
       <Text key="set-hint" dimColor {...quiet}>
-        Для этого чата. Кнопка ☾ — «Я спать»: Claude работает один до утра.
-        Всё это работает, пока приложение открыто и компьютер не спит.
+        Работает, пока приложение открыто и компьютер не спит.
       </Text>
     ) : choice !== null && e.props.isWorking ? (
       // The engine hands over what is sent mid-turn only between two steps.
@@ -970,26 +1026,46 @@ export const register: Register = on => {
       }
     }
 
-    // Compaction waits for the running turn, so the controls wait for it too.
-    const controls = compacting
-      ? [<Text key="compacting" dimColor weight="bold">Сжимаю…</Text>]
-      : e.props.isWorking
-        ? []
-        : confirming
-          ? [
-              <Text key="confirm" dimColor weight="bold">Сжать?</Text>,
-              <Button key="compact-yes" label="Да" variant="primary" onPress={() => void compact()} />,
-              <Button key="compact-no" label="Нет" onPress={() => update($, isConfirming, () => false)} />,
-            ]
-          : [<Button key="compact" label="Сжать" dimColor onPress={() => void askToCompact()} />]
+    // Compaction waits for the running turn, so the question waits for it too.
+    const compaction: Question | null = compacting
+      ? { title: <Text key="compacting" dimColor weight="bold">Сжимаю…</Text>, rows: [] }
+      : confirming && !e.props.isWorking
+        ? {
+            title: <Text key="confirm" dimColor weight="bold">Сжать разговор?</Text>,
+            rows: [
+              [
+                { key: 'compact-yes', label: 'Да', isOn: true, onPress: () => void compact() },
+                { key: 'compact-no', label: 'Нет', onPress: () => update($, isConfirming, () => false) },
+              ],
+            ],
+          }
+        : null
 
     const flipSpent = () => update($, isShowingSpent, shown => !shown)
+    // The app's list of modes opens by its own command, which the person sends.
+    const openAccess = async () => {
+      const draft = await $.prompt.read().catch(() => ({ text: '' }))
+      if (draft.text.trim() !== '' && draft.text.trim() !== ACCESS_LIST) {
+        return $.ui.toast('В поле есть текст, не трогаю его. Список режимов откроет Ctrl+Shift+M.')
+      }
+      await $.prompt.fill({ text: ACCESS_LIST }).catch(() => undefined)
+      $.ui.toast('Нажми Enter и выбери режим. Быстрее: Ctrl+Shift+M.')
+    }
     const flipSleep = () => (sleeping === null ? fallAsleep($) : wakeUp($))
     const laterLabel = items.length > 0 ? 'Отложить ещё' : 'Отложить'
     const spentLabel = isSpentShown ? 'Скрыть расход' : 'Расход'
 
     if (Svg === undefined) {
-      const laterRow = asking ?? [
+      // The terminal says it all in a row.
+      const inRow = ({ title, rows, input, close }: Question) => [
+        title,
+        ...(input === undefined ? [] : [input]),
+        ...rows.flat().map(({ key, label, onPress, isOn }) => (
+          <Button key={key} label={label} {...(isOn ? { variant: 'primary' as const } : {})} onPress={onPress} />
+        )),
+        ...(close === undefined ? [] : [<Button key={close.key} label={close.label} dimColor onPress={close.onPress} />]),
+      ]
+      const laterRow = asking !== null ? inRow(asking) : [
         <Button key="later" label={laterLabel} dimColor onPress={() => void openPicker()} />,
         ...(hasLimits ? [<Button key="spent-toggle" label={spentLabel} dimColor onPress={flipSpent} />] : []),
         <Button key="sleep" label="☾" {...(sleeping === null ? { dimColor: true } : { variant: 'primary' as const })} onPress={flipSleep} />,
@@ -1022,7 +1098,13 @@ export const register: Register = on => {
               <Text key="context" color={contextLine.color} tabular weight="bold">
                 {contextLine.text}
               </Text>
-              {setting ? [] : controls}
+              {compaction !== null ? (
+                inRow(compaction)
+              ) : e.props.isWorking ? (
+                []
+              ) : (
+                <Button key="compact" label="Сжать" dimColor onPress={() => void askToCompact()} />
+              )}
             </Box>
           )}
           {newsBox}
@@ -1087,6 +1169,11 @@ export const register: Register = on => {
           isOn: picking || choice !== null,
         })}
         {hasLimits ? tile('spent-toggle', 'money', spentLabel, isSpentShown ? 'Скрыть расход' : 'Расход токенов', flipSpent, { color: 'success', isOn: isSpentShown }) : []}
+        {ACCESS[mode] === undefined
+          ? []
+          : tile('access', mode === 'bypassPermissions' ? 'unlock' : 'lock', 'Доступ', `Доступ: ${ACCESS[mode]}. Сменить`, openAccess, {
+              ...(mode === 'bypassPermissions' ? { color: 'warning' } : mode === 'auto' ? { color: 'suggestion' } : {}),
+            })}
         {tile('sleep', 'moon', 'Я спать', sleeping === null ? 'Я спать: Claude работает один до утра' : 'Я вернулся: выключить ночной режим', flipSleep, {
           ...(sleeping === null ? {} : { color: 'moon' }),
           isOn: sleeping !== null,
@@ -1101,7 +1188,7 @@ export const register: Register = on => {
         )}
       </Box>
     )
-    const question = asking ?? (fill !== null && (compacting || confirming) ? controls : [])
+    const question = asking ?? (fill === null ? null : compaction)
 
     return (
       <Box flexDirection="column" alignItems="center" rowGap={1} width="100%">
@@ -1114,11 +1201,17 @@ export const register: Register = on => {
         {resumeBox}
         {queueBox}
         {spentBox}
-        {question.length === 0 ? (
+        {question === null ? (
           []
         ) : (
-          <Box key="question" flexDirection="row" flexWrap="wrap" justifyContent="center" alignItems="center" columnGap={1} rowGap={1.6}>
-            {spaced(question)}
+          <Box key="question" flexDirection="column" rowGap={0.6} width={columns <= PANEL ? '100%' : `${Math.round((PANEL / columns) * 100)}%`}>
+            {line(
+              'question-title',
+              question.title,
+              question.close === undefined ? [] : tile(question.close.key, 'cancel', question.close.label, question.close.label, question.close.onPress, { isSmall: true }),
+            )}
+            {question.input === undefined ? [] : <Box key="question-input" flexDirection="row" alignItems="center" minHeight={1.8}>{question.input}</Box>}
+            {question.rows.filter(row => row.length > 0).map((row, i) => cells(`choices-${i}`, row))}
           </Box>
         )}
         {hint}

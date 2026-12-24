@@ -389,11 +389,10 @@ describe('several messages', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
     expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Раз»', 'Отправлю через 1 ч: «Два»'])
-    // A line between the rows, so the buttons do not run into each other;
-    // the rows as wide as the widest, the buttons lined up on the right.
+    // The rows go from edge to edge, so the buttons line up on the right.
     const list = await ui.find({ key: 'later-list' })
-    expect(list?.props.rowGap).toBe(1)
     expect(list?.props.alignItems).toBe('stretch')
+    expect(list?.props.width).toBe('100%')
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([
       'compact',
       'later',

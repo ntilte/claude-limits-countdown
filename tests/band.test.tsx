@@ -256,7 +256,7 @@ describe('context', () => {
         'Сессия: 8%, сброс через 2 ч 54 мин',
         'Неделя: 5%, сброс через 3 д 5 ч',
         'Контекст: 12% (120k из 1M)',
-        'Сжать?',
+        'Сжать разговор?',
       ])
       expect(texts.map(t => t.props.weight)).toEqual(Array(4).fill('bold'))
       expect(texts.map(t => t.props.color ?? (t.props.dimColor ? 'dim' : undefined))).toEqual([
@@ -330,7 +330,7 @@ describe('compact button', () => {
     for (const surface of SURFACES) {
       const ui = await $.ui.mount({ ...BAND, surface })
       await ui.press({ key: 'compact' })
-      expect((await ui.find({ type: 'Text', text: /^Сжать\?/ }))?.text).toBe('Сжать?')
+      expect((await ui.find({ type: 'Text', text: /^Сжать .*\?/ }))?.text).toBe('Сжать разговор?')
       expect(await ui.find({ key: 'compact' })).toBeUndefined()
 
       await ui.press({ key: 'compact-yes' })
@@ -414,13 +414,17 @@ describe('gauges on the desktop', () => {
     expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после сброса')
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([
       ...TILES,
+      'later-cancel',
+      'later-reset',
       'later-30',
       'later-60',
       'later-120',
-      'later-reset',
       'later-other',
-      'later-cancel',
     ])
+    // The buttons of a row are of one width, whatever they say.
+    const cells = await Promise.all([30, 60, 120, 'other'].map(what => ui.find({ key: `later-${what}-cell` })))
+    expect(cells.map(cell => cell?.props.width)).toEqual(['23%', '23%', '23%', '23%'])
+    expect((await ui.find({ key: 'later-reset-cell' }))?.props.width).toBe('100%')
 
     // The button that asked closes it too, and another one takes its place.
     await ui.press({ key: 'later' })
@@ -429,7 +433,7 @@ describe('gauges on the desktop', () => {
     await ui.press({ key: 'compact' })
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'compact-yes', 'compact-no'])
     await ui.press({ key: 'settings' })
-    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'set-continue', 'set-cap', 'set-done'])
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'set-done', 'set-continue', 'set-cap'])
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-cancel' })
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(TILES)
@@ -457,5 +461,40 @@ describe('gauges on the desktop', () => {
     expect(await look(30)).toEqual(['column', '31%', undefined])
     expect(await look(50)).toEqual(['column', '31%', undefined])
     expect(await look(82)).toEqual(['row', '31%', undefined])
+  })
+})
+
+describe('the lock', () => {
+  const inMode = (on: On, value: string) => on('state.get', { plugin: 'engine', key: 'mode' }, () => ({ value: { value, version: 1 } }))
+
+  test('shows what Claude may do and puts the app’s own command into an empty box', async ($, on) => {
+    const { toasts } = world(on, LIMITS)
+    inMode(on, 'bypassPermissions')
+    const { box, sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: 'Доступ: полный, без вопросов. Сменить' })).toBeDefined()
+    await ui.press({ key: 'access' })
+    expect(box.text).toBe('/permissions')
+    expect(sent).toEqual([]) // the person sends it and picks
+    expect(toasts.at(-1)).toMatch(/^Нажми Enter/)
+  })
+
+  test('leaves a draft alone', async ($, on) => {
+    const { toasts } = world(on, LIMITS)
+    inMode(on, 'default')
+    const { box } = composer(on, 'Проверь сборку')
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'access' })
+    expect(box.text).toBe('Проверь сборку')
+    expect(toasts.at(-1)).toMatch(/Ctrl\+Shift\+M/)
+  })
+
+  test('is not there where the mode is not known', async ($, on) => {
+    world(on, LIMITS)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    expect(await ui.find({ key: 'access' })).toBeUndefined()
   })
 })
