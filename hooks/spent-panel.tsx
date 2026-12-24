@@ -29,7 +29,7 @@ const SPAN: Record<string, string> = { five_hour: 'сессию', seven_day: 'н
 const about = (tokens: number) => `≈\u00a0${unbroken(formatMany(tokens))}`
 
 const waitText = (kind: string, more: number) =>
-  kind === 'seven_day' ? 'Сравню с прошлой, когда эта закончится' : `Сравню с прошлыми через ${plural(more, 'окно', 'окна', 'окон')}`
+  kind === 'seven_day' ? 'Сравню на следующей неделе' : `Сравню через ${plural(more, 'сессию', 'сессии', 'сессий')}`
 
 const same = (text: string) => [text, text] as const
 
@@ -50,7 +50,7 @@ export function spentCards(account: readonly Spent[], limits: readonly Limit[]):
         change: ratio === null || isUsual(ratio) ? null : `лимит ×${formatShort(ratio)}`,
         sizes: size === null || usual === null ? [] : [...sizesBefore(account, window).reverse(), size],
         details: [
-          size === null ? 'Размер лимита пока не ясен' : `Весь лимит ≈ ${dollars(size)} по ценам API`,
+          size === null ? 'Размер пока не ясен' : `Весь лимит ≈ ${dollars(size)} по ценам API`,
           usual === null ? waitText(kind, windowsToCompare(account, window)) : `Обычно ≈ ${dollars(usual)}`,
         ],
       },
@@ -96,7 +96,7 @@ export const spentLine = ({ titles, gone, notes, change, details }: Card) =>
 export const kindLine = (cards: readonly Card[]) =>
   capitalized(cards.map(({ titles, gone, share }) => `${titles[0].toLowerCase()}: ${gone} (${share}%)`).join(', '))
 
-export const NOTHING_YET = 'Начал считать. Цифры появятся, когда Claude немного поработает.'
+export const NOTHING_YET = 'Цифр пока нет, считаю'
 
 // The columns stand for the sizes a limit came out at, the present one last.
 export const chartOf = ({ sizes, change }: Card, most: number) => ({

@@ -21,7 +21,8 @@ import {
 } from './world'
 
 const RESUMED = 'Лимит сбросился. Продолжай с того места, где остановился.'
-const NIGHT_TEXT = /^Пока тебя не было/
+const HINT = { type: 'Text', text: /^(Напиши задание|На разрешения|Не продолжу)/ } as const
+const NIGHT_TEXT = /^Без тебя/
 const NIGHT_NOTE = /^Пользователь нажал кнопку «Я спать»/
 const DAY_NOTE = /^Пользователь вернулся/
 const NEAR_NOTE = /^Лимиты подписки пользователя на исходе/
@@ -88,14 +89,14 @@ describe('auto-continue', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
     await $.classic.StopFailure({ error: 'rate_limit' })
-    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после сброса через 2 ч 55 мин')
+    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу через 2 ч 55 мин')
 
     await skip(174 * MIN)
     expect(sent).toEqual([])
     await clock.advance(2 * MIN)
     expect(sent).toEqual([RESUMED])
     expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 продолжение')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 1 продолжение')
 
     await ui.press({ key: 'night-ok' })
     expect(await ui.find({ type: 'Text', text: NIGHT_TEXT })).toBeUndefined()
@@ -120,7 +121,7 @@ describe('auto-continue', () => {
     await $.classic.StopFailure({ error: 'rate_limit' })
     await ui.press({ key: 'settings' })
     await ui.press({ key: 'set-continue' })
-    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после сброса через 2 ч 55 мин')
+    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу через 2 ч 55 мин')
     await skip(176 * MIN)
     expect(sent).toEqual([RESUMED])
   })
@@ -140,8 +141,8 @@ describe('auto-continue', () => {
 
     await $.classic.StopFailure({ error: 'rate_limit' })
     expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: /^Неделя на/ }))?.text).toBe(
-      'Неделя на 92%, дальше сам не продолжаю (потолок 90%).',
+    expect((await ui.find({ type: 'Text', text: /^Стоп: неделя/ }))?.text).toBe(
+      'Стоп: неделя 92%, потолок 90%',
     )
     await skip(180 * MIN)
     expect(sent).toEqual([])
@@ -175,7 +176,7 @@ describe('auto-continue', () => {
     await $.classic.StopFailure({ error: 'overloaded' })
     await skip(6 * MIN)
     expect(sent).toEqual([])
-    expect(await ui.find({ type: 'Text', text: /^Продолжал 50 раз/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Стоп: продолжал уже 50 раз' })).toBeDefined()
   })
 
   test('a 429 that is not the usage limit is a passing error, not hours of waiting', async ($, on) => {
@@ -270,7 +271,7 @@ describe('«Я спать»', () => {
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
     await ui.press({ key: 'sleep' })
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
-    expect(await ui.find({ type: 'Text', text: /^Ночь: после лимита продолжу сам/ })).toBeDefined()
+    expect(await ui.find(HINT)).toBeDefined()
     expect(store['mode:one']).toMatchObject({ away: { since: NOW }, knowsNight: false })
     expect(told()).toEqual([])
     await turn($, { reply: 'ГОТОВО' })
@@ -320,7 +321,7 @@ describe('«Я спать»', () => {
     composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-    const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу после сброса/ })) !== undefined
+    const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу через/ })) !== undefined
     await $.classic.StopFailure({ error: 'rate_limit' })
     await clock.advance(MIN)
     await ui.press({ key: 'sleep' })
@@ -342,18 +343,18 @@ describe('«Я спать»', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     await turn($)
     await ui.press({ key: 'sleep' })
-    expect(await ui.find({ type: 'Text', text: /^Claude сейчас ничего не делает/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Напиши задание на ночь' })).toBeDefined()
 
     await say($, 'Собери ролик, я спать')
     expect(told()).toEqual([expect.stringMatching(NIGHT_NOTE)])
     await $.turn.start({ text: '', turnId: 'turn' })
-    expect((await ui.find({ type: 'Text', text: /^Ещё/ }))?.text).toBe('Ещё 1 ч можно дописывать задания, потом твоё сообщение выключит режим.')
+    expect(await ui.find(HINT)).toBeUndefined() // all is well: nothing to say
     await skip(36 * MIN)
     await say($, 'И поищи звуки')
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
 
     await skip(25 * MIN)
-    expect(await ui.find({ type: 'Text', text: 'Выключится само, когда напишешь.' })).toBeDefined()
+    expect(await ui.find(HINT)).toBeUndefined()
     expect(told()).toHaveLength(1)
     await say($, 'Доброе утро')
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBeUndefined()
@@ -400,7 +401,7 @@ describe('«Я спать»', () => {
     await $.classic.StopFailure({ error: 'rate_limit' })
     expect(await ui.find({ type: 'Text', text: /^Продолжу/ })).toBeUndefined()
     await ui.press({ key: 'sleep' })
-    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу после сброса через 2 ч 55 мин')
+    expect((await ui.find({ type: 'Text', text: /^Продолжу/ }))?.text).toBe('Продолжу через 2 ч 55 мин')
     await skip(176 * MIN)
     expect(sent).toEqual([RESUMED])
   })
@@ -412,7 +413,7 @@ describe('«Я спать»', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
     expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [QUESTION] })).deny).toMatch(/^Пользователь спит/)
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 вопрос на потом')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 1 вопрос')
     await ui.press({ key: 'night-questions' })
     expect((await ui.find({ type: 'Text', text: /^1\. / }))?.text).toBe('1. Какую библиотеку взять?')
   })
@@ -425,7 +426,7 @@ describe('«Я спать»', () => {
 
     const answer = await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'git push' } })
     expect(answer.decision).toEqual({ behavior: 'deny', message: expect.stringMatching(/^Пользователь спит, разрешить некому/) })
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 отказ на запрос разрешения')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 1 отказ')
   })
 
   test('off, questions, permissions and stops are the person’s', async ($, on) => {
@@ -445,7 +446,8 @@ describe('«Я спать»', () => {
 
     expect((await turn($, { reply: 'Сделал половину. Продолжить?' })).block).toMatch(/^Пользователь спит/)
     expect((await finish($, { reply: 'Всё сделано.\n\n**ГОТОВО**' })).block).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 подталкивание, Claude сделал всё, что мог без тебя')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 1 подталкивание, готово')
+    expect(await ui.find(HINT)).toBeUndefined()
   })
 
   test('one that stops twice doing nothing is let be', async ($, on) => {
@@ -456,7 +458,7 @@ describe('«Я спать»', () => {
 
     expect((await turn($, { reply: 'Жду ответа.', isIdle: true })).block).toBeDefined()
     expect((await finish($, { reply: 'Жду ответа.', isIdle: true })).block).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /не продолжает/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Claude остановился, ждёт тебя' })).toBeDefined()
   })
 
   test('work of its own running in the background is waited for, not pushed', async ($, on) => {
@@ -485,9 +487,9 @@ describe('«Я спать»', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await ui.find({ type: 'Text', text: /^Claude сейчас ничего не делает/ }))?.text).toMatch(/На запросы разрешений отвечу «нет»/)
+    expect((await ui.find(HINT))?.text).toBe('Напиши задание на ночь. На разрешения отвечу «нет»')
     await $.turn.start({ text: '', turnId: 'turn' })
-    expect(await ui.find({ type: 'Text', text: /^Этот чат спрашивает разрешения/ })).toBeDefined()
+    expect((await ui.find(HINT))?.text).toBe('На разрешения отвечу «нет»')
   })
 
   test('a session 0.10 left autonomous is told once that it is not', async ($, on) => {
@@ -546,7 +548,7 @@ describe('«Я спать»', () => {
     // A shell of the stopped turn ends and wakes Claude.
     expect((await turn($, { reply: 'Меня остановили, жду.' })).block).toBeUndefined()
     expect((await $.tool.call({ tool: 'AskUserQuestion', questions: [QUESTION] })).deny).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /^Claude остановлен: ночью сам не продолжу/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Не продолжу, пока не напишешь Claude' })).toBeDefined()
 
     await say($, 'Ладно, продолжай')
     expect((await turn($, { reply: 'Продолжить?' })).block).toBeDefined()
@@ -577,7 +579,7 @@ describe('«Я спать»', () => {
     await ui.press({ key: 'sleep' })
     await ui.press({ key: 'sleep' })
     await say($, 'И ещё одно')
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 1 вопрос на потом')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 1 вопрос')
   })
 })
 
@@ -633,7 +635,7 @@ describe('questions for the morning', () => {
     await turn($, { reply: 'Ещё одно дело.\n\n## Вопросы на потом\n1. Страницу 12 переписать?\n\nГОТОВО' })
     await skip(480 * MIN)
 
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Пока тебя не было: 3 вопроса на потом, Claude сделал всё, что мог без тебя')
+    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 3 вопроса, готово')
     await ui.press({ key: 'night-questions' })
     expect((await ui.findAll({ type: 'Text', text: /^\d\. / })).map(t => t.text)).toEqual([
       '1. Страницу 12 переписать?',
@@ -736,7 +738,7 @@ describe('the pause at the end of a window', () => {
       const { sent } = composer(on)
       await $.session.start(START)
       const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-      const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу после сброса через 2 ч 5\d мин/ })) !== undefined
+      const waits = async () => (await ui.find({ type: 'Text', text: /^Продолжу через 2 ч 5\d мин/ })) !== undefined
       await $.turn.start({ text: '', turnId: 'turn' })
       await $.session.measure({ context: FILLED, rateLimits: at(97), changed: ['rateLimits'] })
 
@@ -749,7 +751,7 @@ describe('the pause at the end of a window', () => {
 
       // The word repeated in the new window puts nothing off.
       await turn($, { reply: PAUSE })
-      expect(await ui.find({ type: 'Text', text: /^Продолжу после сброса/ })).toBeUndefined()
+      expect(await ui.find({ type: 'Text', text: /^Продолжу через/ })).toBeUndefined()
     })
   }
 

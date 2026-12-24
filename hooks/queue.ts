@@ -155,20 +155,20 @@ export async function add($: EngineInterface, text: string, choice: Armed, pictu
 
 // When a message goes, as a person reads it: "через 2 ч" or "после 2-го сброса".
 export function whenOf(list: readonly Later[], item: Later, t: number): string {
-  if (item.isHeld) return 'не отправлено вовремя'
+  if (item.isHeld) return 'не ушло вовремя'
   if (item.isNext) return list.find(each => each.isNext && !each.isHeld)?.id === item.id ? 'когда закончит' : 'следом'
   if (item.waitsFor !== undefined) return ordinalReset(cycleOf(list, item))
   if (item.after !== undefined) return 'после следующего сброса'
   return item.dueAt <= t ? 'отправляю' : formatIn(item.dueAt - t)
 }
 
-const totalOf = (count: number) => (count > 1 ? ` Всего отложено: ${count}.` : '')
+const totalOf = (count: number) => (count > 1 ? ` Всего: ${count}.` : '')
 
 // What a pick answers with: when it goes, and how many wait.
 export function addedText(list: readonly Later[], added: { item: Later; count: number }, t: number): string {
   const { item, count } = added
   const when = whenOf(list, item, t)
-  const goes = when === 'когда закончит' ? 'уйдёт, когда Claude закончит' : `${item.dueAt === PENDING ? 'уйдёт' : 'отправлю'} ${when}`
+  const goes = when === 'когда закончит' ? 'уйдёт, когда закончит' : `${item.dueAt === PENDING ? 'уйдёт' : 'отправлю'} ${when}`
   return `Отложено: ${goes}.${totalOf(count)}`
 }
 
@@ -337,7 +337,7 @@ export async function sendDue($: EngineInterface, id?: number) {
     })
     if (!isMine) return
     if (!(await claimed($, sending))) {
-      if (id !== undefined) $.ui.toast('Это сообщение уже отправлено или отменено в другом окне.')
+      if (id !== undefined) $.ui.toast('Уже отправлено или отменено')
       return
     }
     const sent = await $.prompt.submit({ text: await withPictures($, sending.text, sending.pictures), asUser: true, ...(id === undefined ? {} : { consent: PRESSED }) })
@@ -347,7 +347,7 @@ export async function sendDue($: EngineInterface, id?: number) {
   } catch (err) {
     // Under a new name: the old one is spent.
     await edit($, list => [...list, { ...heldOf(sending), madeAt: t }])
-    $.ui.toast(`Отложенное сообщение не ушло: ${err instanceof Error ? err.message : String(err)}`)
+    $.ui.toast(`Не отправилось: ${err instanceof Error ? err.message : String(err)}`)
   } finally {
     sendings -= 1
   }

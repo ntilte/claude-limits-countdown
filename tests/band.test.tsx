@@ -446,7 +446,7 @@ describe('gauges on the desktop', () => {
     const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: 'desktop' })
     await ui.press({ key: 'compact' })
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(TILES)
-    expect(await ui.find({ type: 'Text', text: 'Сжать можно, когда Claude закончит' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Сжать, когда закончит' })).toBeDefined()
   })
 
   test('the gauges stay abreast in a narrow chat, the buttons in one row under them', async ($, on) => {
@@ -473,7 +473,7 @@ describe('the lock', () => {
     const { box, sent } = composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-    expect(await ui.find({ type: 'Text', text: 'Доступ: полный, без вопросов. Сменить' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Доступ: полный' })).toBeDefined()
     await ui.press({ key: 'access' })
     expect(box.text).toBe('/permissions')
     expect(sent).toEqual([]) // the person sends it and picks

@@ -42,7 +42,7 @@ describe('send later', () => {
     await ui.press({ key: 'later-30' })
 
     expect(box.text).toBe('')
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Продолжай работу»')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 30 мин: «Продолжай работу»')
     expect(store['later:one']).toEqual([{ id: 1, text: 'Продолжай работу', dueAt: NOW + 30 * MIN, madeAt: NOW }])
 
     await skip(29 * MIN)
@@ -64,11 +64,11 @@ describe('send later', () => {
     await ui.press({ key: 'later-other' })
     await ui.input({ key: 'later-custom', text: '1ч30м' })
     expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe(
-      'Напиши сообщение — уйдёт через 1 ч 30 мин',
+      'Напиши: уйдёт через 1 ч 30 мин',
     )
 
     const entered = await $.prompt.submit({ text: 'Проверь сборку', origin: { kind: 'composer' }, wait: false })
-    expect(entered.drop).toBe('Всё в порядке, так и должно быть. Отложено: отправлю через 1 ч 30 мин.')
+    expect(entered.drop).toBe('Всё в порядке. Отложено: отправлю через 1 ч 30 мин.')
     expect(sent).toEqual([])
 
     await skip(91 * MIN)
@@ -87,7 +87,7 @@ describe('send later', () => {
 
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-reset' })
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 2 ч 55 мин: «Дальше»')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 2 ч 55 мин: «Дальше»')
 
     await skip(174 * MIN)
     expect(sent).toEqual([])
@@ -123,7 +123,7 @@ describe('send later', () => {
     expect(box.text).toBe('Раз\nи ещё\n\nДва')
 
     box.text = ''
-    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отложенные сообщения отменены: 2. Текст вернул в поле ввода.')
+    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отменено: 2. Текст вернул в поле.')
     expect(box.text).toBe('Три\n\nЧетыре')
     expect(sent).toEqual([])
   })
@@ -171,7 +171,7 @@ describe('send later', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Не отправлено вовремя: «Старое»')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Не ушло вовремя: «Старое»')
     await skip(5 * MIN)
     expect(sent).toEqual([])
 
@@ -220,7 +220,7 @@ describe('after the reset', () => {
     expect((await ui.find({ key: 'later-reset' }))?.text).toBe('после сброса недели')
     await ui.press({ key: 'later-reset' })
 
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 3 д 5 ч: «Дальше»')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 3 д 5 ч: «Дальше»')
     expect(store['later:one']).toEqual([{ id: 1, text: 'Дальше', dueAt: Date.parse('2026-10-19T23:01:00Z'), isReset: true, madeAt: NOW }])
 
     // The session window resets with the week still spent: nothing goes.
@@ -279,7 +279,7 @@ describe('several messages', () => {
     await ui.press({ key: 'later-other' })
     await ui.input({ key: 'later-custom', text: '10ч10м' })
 
-    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 5 ч 5 мин: «Первое»', 'Отправлю через 10 ч 10 мин: «Второе»'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Через 5 ч 5 мин: «Первое»', 'Через 10 ч 10 мин: «Второе»'])
     expect(store['later:one']).toEqual([
       { id: 1, text: 'Первое', dueAt: NOW + 305 * MIN, madeAt: NOW },
       { id: 2, text: 'Второе', dueAt: NOW + 610 * MIN, madeAt: NOW },
@@ -297,11 +297,11 @@ describe('several messages', () => {
     box.text = 'Через полчаса'
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-30' })
-    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Через полчаса»', 'Отправлю через 1 ч: «Через час»'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Через 30 мин: «Через полчаса»', 'Через 1 ч: «Через час»'])
 
     await skip(31 * MIN)
     expect(sent).toEqual(['Через полчаса'])
-    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 29 мин: «Через час»'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Через 29 мин: «Через час»'])
 
     await skip(30 * MIN)
     expect(sent).toEqual(['Через полчаса', 'Через час'])
@@ -316,13 +316,13 @@ describe('several messages', () => {
 
     await $.command.run({ command: 'later', args: '30 Раз', ...TYPED })
     expect((await $.command.run({ command: 'later', args: '1ч Два', ...TYPED })).text).toBe(
-      'Отложено: отправлю через 1 ч. Всего отложено: 2.',
+      'Отложено: отправлю через 1 ч. Всего: 2.',
     )
 
     await skip(31 * MIN)
     expect(sent).toEqual([])
     expect((await $.command.run({ command: 'later', args: '', ...TYPED })).text).toBe(
-      'Отложено сообщений: 2\n• через 2 ч 24 мин — «Раз»\n• через 2 ч 24 мин — «Два»',
+      'Отложено: 2\n• через 2 ч 24 мин — «Раз»\n• через 2 ч 24 мин — «Два»',
     )
 
     // 20:01:05: the first went on the tick at 20:01, the second waits for the next one.
@@ -356,10 +356,10 @@ describe('several messages', () => {
     await $.command.run({ command: 'later', args: '2ч Три', ...TYPED })
 
     await ui.press({ key: 'later-cancel-2' })
-    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Раз»', 'Отправлю через 2 ч: «Три»'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Через 30 мин: «Раз»', 'Через 2 ч: «Три»'])
     expect((store['later:one'] as unknown[]).length).toBe(2)
 
-    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отложенные сообщения отменены: 2. Текст вернул в поле ввода.')
+    expect((await $.command.run({ command: 'later', args: 'отмена', ...TYPED })).text).toBe('Отменено: 2. Текст вернул в поле.')
     expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual([])
     expect(store['later:one']).toBeUndefined()
   })
@@ -388,7 +388,7 @@ describe('several messages', () => {
     await $.command.run({ command: 'later', args: '1ч Два', ...TYPED })
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Отправлю через 30 мин: «Раз»', 'Отправлю через 1 ч: «Два»'])
+    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Через 30 мин: «Раз»', 'Через 1 ч: «Два»'])
     // The rows go from edge to edge, so the buttons line up on the right.
     const list = await ui.find({ key: 'later-list' })
     expect(list?.props.alignItems).toBe('stretch')
@@ -430,7 +430,7 @@ describe('a chain of resets', () => {
     await ui.press({ key: 'later-reset' })
 
     expect(await rows()).toEqual([
-      'Отправлю через 2 ч 55 мин: «Первое»',
+      'Через 2 ч 55 мин: «Первое»',
       'После 2-го сброса: «Второе»',
       'После 3-го сброса: «Третье»',
     ])
@@ -447,7 +447,7 @@ describe('a chain of resets', () => {
       changed: ['rateLimits'],
     })
     await clock.advance(TICK)
-    expect(await rows()).toEqual(['Отправлю через 4 ч 58 мин: «Второе»', 'После 2-го сброса: «Третье»'])
+    expect(await rows()).toEqual(['Через 4 ч 58 мин: «Второе»', 'После 2-го сброса: «Третье»'])
   })
 
   test('a link cancelled hands its place to the next one', async ($, on) => {
@@ -458,12 +458,12 @@ describe('a chain of resets', () => {
 
     await $.command.run({ command: 'later', args: 'сброс Первое', ...TYPED })
     expect((await $.command.run({ command: 'later', args: 'сброс Второе', ...TYPED })).text).toBe(
-      'Отложено: уйдёт после 2-го сброса. Всего отложено: 2.',
+      'Отложено: уйдёт после 2-го сброса. Всего: 2.',
     )
     await ui.press({ key: 'later-cancel-1' })
 
     expect((await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)).toEqual([
-      'Отправлю через 2 ч 55 мин: «Второе»',
+      'Через 2 ч 55 мин: «Второе»',
     ])
   })
 })
@@ -508,8 +508,8 @@ describe('once Claude is done', () => {
     await ui.press({ key: 'later' })
     expect((await ui.find({ key: NEXT }))?.text).toBe('следом')
     await ui.press({ key: NEXT })
-    expect((await ui.find({ type: 'Text', text: /^Напиши/ }))?.text).toBe('Напиши сообщение — уйдёт следом')
-    expect((await say($, 'Второе')).drop).toBe('Всё в порядке, так и должно быть. Отложено: уйдёт следом. Всего отложено: 2.')
+    expect((await ui.find({ type: 'Text', text: /^Напиши/ }))?.text).toBe('Напиши: уйдёт следом')
+    expect((await say($, 'Второе')).drop).toBe('Всё в порядке. Отложено: уйдёт следом. Всего: 2.')
 
     expect(await rows()).toEqual(['Когда закончит: «Первое»', 'Следом: «Второе»'])
     expect(store['later:one']).toMatchObject([
@@ -535,9 +535,9 @@ describe('once Claude is done', () => {
 
     await $.turn.start({ text: '', turnId: 'turn' })
     expect((await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })).text).toBe(
-      'Отложено: уйдёт, когда Claude закончит.',
+      'Отложено: уйдёт, когда закончит.',
     )
-    expect((await $.command.run({ command: 'later', args: '', ...TYPED })).text).toBe('Отложено сообщений: 1\n• когда закончит — «Дальше»')
+    expect((await $.command.run({ command: 'later', args: '', ...TYPED })).text).toBe('Отложено: 1\n• когда закончит — «Дальше»')
     await $.session.stop({ isTurnRunning: true, source: 'user' })
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 'turn', reason: 'aborted' })
     await clock.advance(MIN)
@@ -559,8 +559,8 @@ describe('once Claude is done', () => {
     for (const args of ['2ч Раз', 'потом Два', '30 Три']) await $.command.run({ command: 'later', args, ...TYPED })
     expect((await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)).toEqual([
       'Когда закончит: «Два»',
-      'Отправлю через 30 мин: «Три»',
-      'Отправлю через 2 ч: «Раз»',
+      'Через 30 мин: «Три»',
+      'Через 2 ч: «Раз»',
     ])
   })
 
@@ -571,7 +571,7 @@ describe('once Claude is done', () => {
     const working = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: 'desktop' })
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await $.command.run({ command: 'later', args: 'потом Раз', ...TYPED })).text).toBe('Claude сейчас свободен, отправляю.')
+    expect((await $.command.run({ command: 'later', args: 'потом Раз', ...TYPED })).text).toBe('Claude свободен, отправляю.')
     await clock.advance(TICK)
     expect(sent).toEqual(['Раз'])
 
@@ -579,8 +579,8 @@ describe('once Claude is done', () => {
     await $.turn.start({ text: '', turnId: 'turn' })
     await working.press({ key: 'later' })
     await working.press({ key: NEXT })
-    expect(await working.find({ type: 'Text', text: /^Claude сейчас занят/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^Claude сейчас занят/ })).toBeUndefined()
+    expect(await working.find({ type: 'Text', text: /^Появится здесь/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Появится здесь/ })).toBeUndefined()
     await finish($)
     expect((await say($, 'Два')).drop).toBeUndefined()
     expect(sent).toEqual(['Раз', 'Два'])
@@ -690,13 +690,13 @@ describe('once Claude is done', () => {
     await $.command.run({ command: 'later', args: 'потом Дальше', ...TYPED })
 
     await finish($, { reply: 'Ролик готов.\n\nГОТОВО', tasks: [{ type: 'shell' }] })
-    expect((await ui.find({ type: 'Text', text: /^Пока тебя не было/ }))?.text).toBe('Пока тебя не было: Claude сделал всё, что мог без тебя')
+    expect((await ui.find({ type: 'Text', text: /^Без тебя/ }))?.text).toBe('Без тебя: готово')
     await clock.advance(MIN)
     expect(sent).toEqual(['Дальше'])
 
     // The next task is under way: the last one's ГОТОВО no longer stands for it.
     await $.turn.start({ text: '', turnId: 'turn' })
-    expect((await ui.find({ type: 'Text', text: /^Пока тебя не было/ }))?.text).toBe('Пока тебя не было: 1 задание из очереди')
+    expect((await ui.find({ type: 'Text', text: /^Без тебя/ }))?.text).toBe('Без тебя: 1 задание')
   })
 })
 
@@ -760,7 +760,7 @@ describe('what an audit found', () => {
       ['Два', 90],
       ['Запусти\nтесты', 120],
     ])
-    expect(await $.command.run({ command: 'later', args: '2ч /compact', ...TYPED })).toEqual({ text: 'Команду отложить нельзя, только обычное сообщение.' })
+    expect(await $.command.run({ command: 'later', args: '2ч /compact', ...TYPED })).toEqual({ text: 'Команду отложить нельзя.' })
   })
 
   test('a double click puts one message off; a pasted text is left to be sent by hand', async ($, on) => {
@@ -775,8 +775,7 @@ describe('what an audit found', () => {
     box.text = 'Смотри [Pasted text #1 +29 lines]'
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-30' })
-    expect(await ui.find({ type: 'Text', text: 'Нажми Enter — сообщение уйдёт через 30 мин' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^В сообщении есть вставка/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Нажми Enter: уйдёт через 30 мин' })).toBeDefined()
     expect(box.text).toMatch(/Pasted text/)
   })
 
@@ -826,8 +825,8 @@ describe('pictures', () => {
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-30' })
 
-    expect((await picture($, 'Поправь как тут', 2)).drop).toBe('Всё в порядке, так и должно быть. Отложено: отправлю через 30 мин.')
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Поправь как тут + 2 скриншота»')
+    expect((await picture($, 'Поправь как тут', 2)).drop).toBe('Всё в порядке. Отложено: отправлю через 30 мин.')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 30 мин: «Поправь как тут + 2 скриншота»')
     await skip(31 * MIN)
     expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-2.png`)}\n${LINE(`${LATER}-3.png`)}`])
   })
@@ -840,10 +839,10 @@ describe('pictures', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-30' })
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Отправлю через 30 мин: «Поправь как тут»')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 30 мин: «Поправь как тут»')
     expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeDefined()
 
-    expect((await picture($)).drop).toMatch(/^Всё в порядке.* Скриншот добавлен к отложенному сообщению «.+ \+ скриншот», уйдут вместе: через .+\.$/)
+    expect((await picture($)).drop).toMatch(/^Всё в порядке.* Скриншот добавлен к «.+ \+ скриншот», через .+\.$/)
     expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeUndefined()
     await skip(31 * MIN)
     expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-1.png`)}`])
@@ -880,12 +879,12 @@ describe('pictures', () => {
     composer(on)
     await $.session.start(START)
     await $.command.run({ command: 'later', args: '30', ...TYPED })
-    expect((await picture($, 'Поправь')).drop).toMatch(/Сохранить получилось не все вложения/)
+    expect((await picture($, 'Поправь')).drop).toMatch(/Сохранил не все вложения/)
   })
 })
 
 describe('after Stop', () => {
-  const STOPPED = /^Claude остановлен: отложенное/
+  const STOPPED = /^Не уйдёт, пока/
 
   test('a draft is left for the person to send, and then goes on time', async ($, on) => {
     const { skip } = world(on, LIMITS)
@@ -897,10 +896,9 @@ describe('after Stop', () => {
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-60' })
     expect(box.text).toBe('Собери обложку')
-    expect((await ui.find({ type: 'Text', text: /^Нажми Enter/ }))?.text).toBe('Нажми Enter — сообщение уйдёт через 1 ч')
-    expect(await ui.find({ type: 'Text', text: /отправить сообщение нужно самому/ })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^Нажми Enter/ }))?.text).toBe('Нажми Enter: уйдёт через 1 ч')
 
-    expect((await say($, box.text)).drop).toBe('Всё в порядке, так и должно быть. Отложено: отправлю через 1 ч.')
+    expect((await say($, box.text)).drop).toBe('Всё в порядке. Отложено: отправлю через 1 ч.')
     expect(await ui.find({ type: 'Text', text: STOPPED })).toBeUndefined()
     await skip(61 * MIN)
     expect(sent).toEqual(['Собери обложку'])
@@ -919,7 +917,7 @@ describe('after Stop', () => {
     expect(await ui.find({ type: 'Text', text: STOPPED })).toBeDefined()
     await skip(61 * MIN)
     expect(sent).toEqual([])
-    expect((await ui.find({ type: 'Text', text: /^Не отправлено/ }))?.text).toBe('Не отправлено вовремя: «Собери обложку»')
+    expect((await ui.find({ type: 'Text', text: /^Не ушло/ }))?.text).toBe('Не ушло вовремя: «Собери обложку»')
 
     // The press is the person's own word: the rest goes by itself again.
     await ui.press({ key: 'later-now-1' })
@@ -969,7 +967,7 @@ describe('the same chat open in two windows', () => {
 
     await ui.press({ key: 'later-now-1' })
     expect(sent).toEqual([])
-    expect(toasts).toEqual(['Это сообщение уже отправлено или отменено в другом окне.'])
+    expect(toasts).toEqual(['Уже отправлено или отменено'])
   })
 
   test('sent or called off here, it is written down for the other one', async ($, on) => {
@@ -998,7 +996,7 @@ describe('the same chat open in two windows', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     await skip(31 * MIN)
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Не отправлено вовремя: «Собери отчёт»')
+    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Не ушло вовремя: «Собери отчёт»')
 
     isRefused = false
     await ui.press({ key: 'later-now-1' })

@@ -7,7 +7,7 @@ import {
   contextMeter,
   describeContext,
   describeLimits,
-  formatRatio,
+  formatShort,
   formatIn,
   formatLeft,
   limitMeters,
@@ -123,16 +123,16 @@ const PRESETS: readonly (readonly [number, string])[] = [
   [60, '1 ч'],
   [120, '2 ч'],
 ]
-const RESUME_LINE = { limit: 'Продолжу после сброса', error: 'Продолжу после ошибки', quiet: 'Проверю фоновую работу' } as const
+const RESUME_LINE = { limit: 'Продолжу', error: 'Продолжу после ошибки', quiet: 'Проверю фоновую работу' } as const
 // The permission modes, as the lock names them, and those that put questions to
 // the person. A mod may read the mode and never set it: the app's own list does.
 const ACCESS: Record<string, string | undefined> = {
-  default: 'на всё спрашивает',
-  acceptEdits: 'файлы правит сам, на остальное спрашивает',
-  plan: 'только составляет план',
-  auto: 'автоматический',
-  dontAsk: 'не спрашивает, лишнее отклоняет',
-  bypassPermissions: 'полный, без вопросов',
+  default: 'спрашивает',
+  acceptEdits: 'правит файлы сам',
+  plan: 'только план',
+  auto: 'авто',
+  dontAsk: 'лишнее отклоняет',
+  bypassPermissions: 'полный',
 }
 const ASKING = new Set(['default', 'acceptEdits', 'plan'])
 const ACCESS_LIST = '/permissions'
@@ -228,7 +228,7 @@ const dueOf = (choice: Armed, t: number) => choice.at ?? t + (choice.ms ?? 0)
 
 // When an armed wait sends the next message, as a person reads it.
 function goesWhen(list: readonly Later[], choice: Armed, t: number): string {
-  if (choice.isNext) return hasNext(list) ? 'уйдёт следом' : 'уйдёт, когда Claude закончит'
+  if (choice.isNext) return hasNext(list) ? 'уйдёт следом' : 'уйдёт, когда закончит'
   return `уйдёт ${choice.isReset ? ordinalReset(nextCycle(list)) : formatIn(dueOf(choice, t) - t)}`
 }
 
@@ -292,12 +292,10 @@ async function tick($: EngineInterface) {
   await sendDue($)
 }
 
-// Of the band's width in columns: where words give way to pictures, where two
-// things go side by side, what the buttons take, and what a gauge wants beside
-// them and needs at the least.
+// Of the band's width in columns: where it is narrow and where very narrow, what
+// the buttons take, and what a gauge wants beside them and needs at the least.
 const NARROW = 50
 const NARROWEST = 38
-const WIDE = 72
 const TILES = 35
 const METER = 13
 const METER_LEAST = 8
@@ -313,7 +311,7 @@ type Question = { title: RenderElement; rows: readonly (readonly Choice[])[]; in
 
 // The app heads every message a mod keeps back with a red "Prompt blocked by a
 // hook", and the words under it are all the mod has a say in.
-const ALL_IS_WELL = 'Всё в порядке, так и должно быть.'
+const ALL_IS_WELL = 'Всё в порядке.'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -426,7 +424,7 @@ export const register: Register = on => {
         await update($, taken, () => last)
         const list = await read($, queue)
         const item = list.find(item => item.id === last.id)
-        return { drop: `${ALL_IS_WELL} Скриншот добавлен к отложенному сообщению${item === undefined ? '' : ` ${titleOf(item)}, уйдут вместе: ${whenOf(list, item, t)}`}.` }
+        return { drop: `${ALL_IS_WELL} Скриншот добавлен${item === undefined ? '' : ` к ${titleOf(item)}, ${whenOf(list, item, t)}`}.` }
       }
     }
 
@@ -441,9 +439,9 @@ export const register: Register = on => {
     const added = await add($, e.text, choice, pictures)
     if (added === null) {
       await $.prompt.fill({ text: e.text }).catch(() => undefined)
-      return { drop: 'Время сброса лимита пока неизвестно: сообщение вернул в поле ввода.' }
+      return { drop: 'Время сброса пока неизвестно, текст вернул в поле.' }
     }
-    const lost = sent.length > pictures.length ? ' Сохранить получилось не все вложения: файлы отложить нельзя, только картинки.' : ''
+    const lost = sent.length > pictures.length ? ' Сохранил не все вложения: отложить можно только картинки.' : ''
 
     return { drop: `${ALL_IS_WELL} ${addedText(await read($, queue), added, t)}${lost}` }
   }).catch(($, e, next) => next(e)) // a fault here never holds a message back
@@ -518,10 +516,10 @@ export const register: Register = on => {
     const list = await read($, queue)
 
     if (args === '') {
-      if (list.length === 0) return { text: 'Отложенных сообщений нет. Пример: /later 2ч текст сообщения' }
+      if (list.length === 0) return { text: 'Очередь пуста. Пример: /later 2ч текст' }
       return {
         text: [
-          `Отложено сообщений: ${list.length}`,
+          `Отложено: ${list.length}`,
           ...list.map(item => `• ${whenOf(list, item, t)} — ${titleOf(item, 60)}`),
         ].join('\n'),
       }
@@ -530,7 +528,7 @@ export const register: Register = on => {
       const isBack = await takeBack($)
       await closePicker($)
       return {
-        text: list.length > 0 ? `Отложенные сообщения отменены: ${list.length}.${isBack ? ' Текст вернул в поле ввода.' : ''}` : 'Отложенная отправка отменена.',
+        text: list.length > 0 ? `Отменено: ${list.length}.${isBack ? ' Текст вернул в поле.' : ''}` : 'Отменено.',
       }
     }
 
@@ -550,10 +548,10 @@ export const register: Register = on => {
     } else if (timed !== null) {
       choice = { ms: timed.ms }
     }
-    if (text.startsWith('/')) return { text: 'Команду отложить нельзя, только обычное сообщение.' }
+    if (text.startsWith('/')) return { text: 'Команду отложить нельзя.' }
     if (choice === null) {
       return {
-        text: 'Не понял время. Примеры: /later 90 текст, /later 2ч текст, /later сброс текст, /later потом текст (когда Claude закончит)',
+        text: 'Не понял время. Примеры: /later 90 текст, /later 2ч текст, /later сброс текст, /later потом текст',
       }
     }
 
@@ -564,7 +562,7 @@ export const register: Register = on => {
     }
     if (choice.isNext && (await isFree($, t))) {
       await add($, text, { at: t }, pictures)
-      return { text: 'Claude сейчас свободен, отправляю.' }
+      return { text: 'Claude свободен, отправляю.' }
     }
     const added = await add($, text, choice, pictures)
     if (added === null) return { text: 'Время сброса лимита пока неизвестно.' }
@@ -701,14 +699,14 @@ export const register: Register = on => {
         : [
             ...(log.resumes > 0 ? [plural(log.resumes, 'продолжение', 'продолжения', 'продолжений')] : []),
             ...(log.nudges > 0 ? [plural(log.nudges, 'подталкивание', 'подталкивания', 'подталкиваний')] : []),
-            ...(log.sent > 0 ? [`${plural(log.sent, 'задание', 'задания', 'заданий')} из очереди`] : []),
-            ...(log.refusals > 0 ? [`${plural(log.refusals, 'отказ', 'отказа', 'отказов')} на запрос разрешения`] : []),
-            ...(log.questions.length > 0 ? [`${plural(log.questions.length, 'вопрос', 'вопроса', 'вопросов')} на потом`] : []),
-            ...(log.isDone ? ['Claude сделал всё, что мог без тебя'] : []),
+            ...(log.sent > 0 ? [plural(log.sent, 'задание', 'задания', 'заданий')] : []),
+            ...(log.refusals > 0 ? [plural(log.refusals, 'отказ', 'отказа', 'отказов')] : []),
+            ...(log.questions.length > 0 ? [plural(log.questions.length, 'вопрос', 'вопроса', 'вопросов')] : []),
+            ...(log.isDone ? ['готово'] : []),
           ]
     const nightText = (
       <Text color={nightParts.length > 0 ? 'suggestion' : 'warning'} weight="bold">
-        {nightParts.length > 0 ? `Пока тебя не было: ${nightParts.join(', ')}` : (log?.stop ?? '')}
+        {nightParts.length > 0 ? `Без тебя: ${nightParts.join(', ')}` : (log?.stop ?? '')}
       </Text>
     )
     const seeNight = async () => {
@@ -787,8 +785,8 @@ export const register: Register = on => {
         item.isHeld || item.isNext || item.waitsFor !== undefined || item.after !== undefined
           ? `${capitalized(when)}: ${titleOf(item)}`
           : item.dueAt <= t
-            ? `${isBusy ? 'Отправлю, когда Claude закончит' : 'Отправляю'}: ${titleOf(item)}`
-            : `Отправлю ${when}: ${titleOf(item)}`
+            ? `${isBusy ? 'Когда закончит' : 'Отправляю'}: ${titleOf(item)}`
+            : `${capitalized(when)}: ${titleOf(item)}`
       const text = (
         <Text color={item.isHeld ? 'warning' : 'suggestion'} tabular weight="bold">
           {said}
@@ -805,7 +803,7 @@ export const register: Register = on => {
           `later-item-${item.id}`,
           text,
           tile(`later-now-${item.id}`, 'send', 'Сейчас', 'Отправить сейчас', () => sendNow(item.id), { isSmall: true }),
-          tile(`later-cancel-${item.id}`, 'cancel', 'Отменить', 'Отменить, текст вернётся в поле', () => takeBack($, item.id), { isSmall: true }),
+          tile(`later-cancel-${item.id}`, 'cancel', 'Отменить', 'Вернуть в поле', () => takeBack($, item.id), { isSmall: true }),
         )
       )
     })
@@ -819,21 +817,21 @@ export const register: Register = on => {
           </Box>
           {items.length > SHOWN ? (
             <Text key="later-more" dimColor>
-              {`и ещё ${items.length - SHOWN}, весь список: /later`}
+              {`ещё ${items.length - SHOWN}: /later`}
             </Text>
           ) : (
             []
           )}
           {follows ? (
             <Text key="later-picture" dimColor>
-              Был скриншот? Модам его не видно, он остался в поле. Нажми Enter, и он уйдёт вместе с этим сообщением.
+              Был скриншот? Нажми Enter
             </Text>
           ) : (
             []
           )}
           {stopped && items.some(item => !item.isHeld) ? (
             <Text key="later-stopped" color="warning">
-              Claude остановлен: отложенное не уйдёт, пока сам ему что-нибудь не напишешь.
+              Не уйдёт, пока не напишешь Claude
             </Text>
           ) : (
             []
@@ -847,7 +845,7 @@ export const register: Register = on => {
     const news = windows.filter(window => isUntold(account, window))
     const newsText = (
       <Text color="warning" weight="bold">
-        {`Похоже, лимит изменился: ${news.map(window => `${LIMIT_NAME[window.kind]} ${formatRatio(ratioOf(account, window) ?? 1)}`).join(', ')}`}
+        {`Лимит изменился: ${news.map(window => `${LIMIT_NAME[window.kind]} ×${formatShort(ratioOf(account, window) ?? 1)}`).join(', ')}`}
       </Text>
     )
     const seeNews = () => void noteSeen($, list)
@@ -960,7 +958,7 @@ export const register: Register = on => {
     ]
     const asking: Question | null = setting
       ? {
-          title: <Text key="set-title" dimColor weight="bold">Настройки этого чата</Text>,
+          title: <Text key="set-title" dimColor weight="bold">Настройки чата</Text>,
           rows: isNarrow ? [[continues], [capped]] : [[continues, capped]],
           close: { key: 'set-done', label: 'Готово', onPress: () => update($, isSetting, () => false) },
         }
@@ -968,7 +966,7 @@ export const register: Register = on => {
         ? {
             title: (
               <Text key="later-armed" color="suggestion" weight="bold">
-                {`${choice.isWritten ? 'Нажми Enter — сообщение' : 'Напиши сообщение —'} ${goesWhen(items, choice, t)}`}
+                {`${choice.isWritten ? 'Нажми Enter' : 'Напиши'}: ${goesWhen(items, choice, t)}`}
               </Text>
             ),
             rows: [],
@@ -976,7 +974,7 @@ export const register: Register = on => {
           }
         : picking && typing
           ? {
-              title: <Text key="later-ask" dimColor weight="bold">Через сколько отправить?</Text>,
+              title: <Text key="later-ask" dimColor weight="bold">Через сколько?</Text>,
               rows: [],
               input: <Input key="later-custom" placeholder="90 мин, 2ч, 1ч30м" submitLabel="ок" onSubmit={value => void custom(value)} />,
               close: { key: 'later-back', label: 'Назад', onPress: () => update($, isTyping, () => false) },
@@ -985,44 +983,25 @@ export const register: Register = on => {
             ? { title: <Text key="later-ask" dimColor weight="bold">Когда отправить?</Text>, rows: [events, times], close: cancel }
             : null
 
-    // What the night will do, and the one thing worth knowing now about it.
-    const settling = sleeping === null ? 0 : sleeping.since + SETTLING_MS - t
+    // Only what needs the person gets a line; that all is well shows on the buttons.
     const mode = (await read($, { plugin: 'engine', key: 'mode' } as const)) ?? ''
-    const asks = ASKING.has(mode)
-    const advice: readonly [string, boolean] = stopped
-      ? ['Claude остановлен: ночью сам не продолжу, пока что-нибудь ему не напишешь.', true]
-      : settling > 0 && !isBusy && items.length === 0
-        ? [`Claude сейчас ничего не делает: напиши ему задание на ночь.${asks ? ' На запросы разрешений отвечу «нет».' : ''}`, true]
-        : asks
-          ? ['Этот чат спрашивает разрешения, ночью на каждое отвечу «нет». Режим меняет ' + (Svg === undefined ? 'Shift+Tab.' : 'замочек.'), true]
-          : settling > 0
-            ? [`Ещё ${formatLeft(settling)} можно дописывать задания, потом твоё сообщение выключит режим.`, false]
-            : ['Выключится само, когда напишешь.', false]
-    const hint = setting ? (
-      <Text key="set-hint" dimColor {...quiet}>
-        Работает, пока приложение открыто и компьютер не спит.
-      </Text>
-    ) : choice !== null && e.props.isWorking ? (
-      // The engine hands over what is sent mid-turn only between two steps.
-      <Text key="armed-hint" dimColor {...quiet}>
-        Claude сейчас занят: отправленное появится здесь после его текущего шага.
-      </Text>
-    ) : choice?.isWritten ? (
-      <Text key="armed-hint" dimColor {...quiet}>
-        {stopped ? 'Claude остановлен, поэтому отправить сообщение нужно самому.' : 'В сообщении есть вставка: она сохранится, только если отправить его самому.'}
-      </Text>
-    ) : sleeping === null ? (
-      []
-    ) : (
-      <Box key="sleep-hint" flexDirection="column" alignItems={Svg === undefined || columns >= WIDE ? 'center' : 'flex-start'}>
-        {log?.stop === undefined && !stopped ? (
-          <Text dimColor {...quiet}>Ночь: после лимита продолжу сам, вопросы соберу к утру. Не закрывай приложение, компьютер не должен уснуть.</Text>
-        ) : (
-          []
-        )}
-        <Text {...quiet} {...(advice[1] ? { color: 'warning' } : { dimColor: true })}>{advice[0]}</Text>
-      </Box>
-    )
+    const isIdle = sleeping !== null && t - sleeping.since < SETTLING_MS && !isBusy && items.length === 0 && log?.isDone !== true
+    const advice = stopped
+      ? items.some(item => !item.isHeld) ? '' : 'Не продолжу, пока не напишешь Claude'
+      : [...(isIdle ? ['Напиши задание на ночь'] : []), ...(ASKING.has(mode) ? ['На разрешения отвечу «нет»'] : [])].join('. ')
+    const hint =
+      choice !== null && e.props.isWorking ? (
+        // The engine hands over what is sent mid-turn only between two steps.
+        <Text key="armed-hint" dimColor {...quiet}>
+          Появится здесь после текущего шага
+        </Text>
+      ) : sleeping === null || setting || choice !== null || advice === '' ? (
+        []
+      ) : (
+        <Text key="sleep-hint" color="warning" {...quiet}>
+          {advice}
+        </Text>
+      )
 
     // The same /compact the person would type: the desktop app runs it as a
     // turn of its own, where a plugin's direct compaction is refused.
@@ -1058,10 +1037,10 @@ export const register: Register = on => {
     const openAccess = async () => {
       const draft = await $.prompt.read().catch(() => ({ text: '' }))
       if (draft.text.trim() !== '' && draft.text.trim() !== ACCESS_LIST) {
-        return $.ui.toast('В поле есть текст, не трогаю его. Список режимов откроет Ctrl+Shift+M.')
+        return $.ui.toast('Поле занято. Режимы: Ctrl+Shift+M')
       }
       await $.prompt.fill({ text: ACCESS_LIST }).catch(() => undefined)
-      $.ui.toast('Нажми Enter и выбери режим. Быстрее: Ctrl+Shift+M.')
+      $.ui.toast('Нажми Enter. Быстрее: Ctrl+Shift+M')
     }
     const flipSleep = () => (sleeping === null ? fallAsleep($) : wakeUp($))
     const laterLabel = items.length > 0 ? 'Отложить ещё' : 'Отложить'
@@ -1173,20 +1152,20 @@ export const register: Register = on => {
               'compact',
               'compress',
               'Сжать',
-              compacting ? 'Сжимаю разговор' : waits ? 'Сжать можно, когда Claude закончит' : 'Сжать разговор',
+              compacting ? 'Сжимаю разговор' : waits ? 'Сжать, когда закончит' : 'Сжать разговор',
               () => (compacting || waits ? undefined : void (confirming ? update($, isConfirming, () => false) : askToCompact())),
               { isOn: compacting || (confirming && !waits), isOff: waits },
             )}
-        {tile('later', 'later', laterLabel, items.length > 0 ? 'Отложить ещё одно сообщение' : 'Отложить сообщение', () => void (picking || choice !== null ? closePicker($) : openPicker()), {
+        {tile('later', 'later', laterLabel, laterLabel, () => void (picking || choice !== null ? closePicker($) : openPicker()), {
           isOn: picking || choice !== null,
         })}
-        {hasLimits ? tile('spent-toggle', 'money', spentLabel, isSpentShown ? 'Скрыть расход' : 'Расход токенов', flipSpent, { color: 'success', isOn: isSpentShown }) : []}
+        {hasLimits ? tile('spent-toggle', 'money', spentLabel, spentLabel, flipSpent, { color: 'success', isOn: isSpentShown }) : []}
         {ACCESS[mode] === undefined
           ? []
-          : tile('access', mode === 'bypassPermissions' ? 'unlock' : 'lock', 'Доступ', `Доступ: ${ACCESS[mode]}. Сменить`, openAccess, {
+          : tile('access', mode === 'bypassPermissions' ? 'unlock' : 'lock', 'Доступ', `Доступ: ${ACCESS[mode]}`, openAccess, {
               ...(mode === 'bypassPermissions' ? { color: 'warning' } : mode === 'auto' ? { color: 'suggestion' } : {}),
             })}
-        {tile('sleep', 'moon', 'Я спать', sleeping === null ? 'Я спать: Claude работает один до утра' : 'Я вернулся: выключить ночной режим', flipSleep, {
+        {tile('sleep', 'moon', 'Я спать', sleeping === null ? 'Я спать' : 'Я вернулся', flipSleep, {
           ...(sleeping === null ? {} : { color: 'moon' }),
           isOn: sleeping !== null,
         })}
@@ -1194,7 +1173,7 @@ export const register: Register = on => {
           'settings',
           'gear',
           'Настройки',
-          switches.autoContinue ? 'Настройки. Автопродолжение включено' : 'Настройки',
+          'Настройки',
           () => void (setting ? update($, isSetting, () => false) : openSettings()),
           { ...(switches.autoContinue ? { color: 'suggestion' } : {}), isOn: setting || switches.autoContinue },
         )}

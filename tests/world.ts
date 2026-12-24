@@ -37,7 +37,7 @@ export const BAND = {
 } as const
 
 export const START = { cwd: 'C:/', surface: 'desktop', isInteractive: true } as const
-export const LATER_TEXT = /^(Отправлю|Не отправлено|Напиши|После|Когда закончит|Следом)/
+export const LATER_TEXT = /^(Через \d|Меньше чем|Отправляю|Не ушло|Напиши|После|Когда закончит|Следом)/
 // A command typed by the person, as the engine stamps it.
 export const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
 

@@ -80,12 +80,6 @@ export function formatMany(n: number): string {
 // "1,9", "48".
 export const formatShort = (n: number) => (n < 10 ? n.toFixed(1).replace(/\.0$/, '').replace('.', ',') : String(Math.round(n)))
 
-// "в 1,9 раза больше обычного", "в 2 раза меньше обычного".
-export function formatRatio(ratio: number): string {
-  const times = formatShort(ratio >= 1 ? ratio : 1 / ratio)
-  return `в ${times} ${/,|^[2-4]$/.test(times) ? 'раза' : 'раз'} ${ratio >= 1 ? 'больше' : 'меньше'} обычного`
-}
-
 // The fill comes with each reply; right after a compaction there is none
 // yet, so the size the compaction reported stands in until the next one.
 export function describeContext(context: Context | null, compactedTo: number | null): Row | null {

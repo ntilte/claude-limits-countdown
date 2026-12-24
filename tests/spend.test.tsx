@@ -2,7 +2,7 @@ import { describe, expect } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
 
-import { formatMany, formatRatio } from '../hooks/format'
+import { formatMany } from '../hooks/format'
 import { isUntold, ratioOf, record, sizeOf, tokensOf, usualOf } from '../hooks/spend'
 import type { Limit, Spent } from '../types'
 import { BAND, FILLED, LIMITS, MIN, NOW, START, test, TICK, world } from './world'
@@ -51,7 +51,6 @@ describe('what was spent of a limit', () => {
 
   test('numbers in words', async () => {
     expect([850_000, 999_600, 5_300_000, 48_200_000, 1_240_000_000].map(formatMany)).toEqual(['850 тыс.', '1 млн', '5,3 млн', '48 млн', '1,2 млрд'])
-    expect([1.9, 2, 5, 0.5, 0.4].map(formatRatio)).toEqual(['в 1,9 раза больше обычного', 'в 2 раза больше обычного', 'в 5 раз больше обычного', 'в 2 раза меньше обычного', 'в 2,5 раза меньше обычного'])
   })
 })
 
@@ -115,7 +114,7 @@ describe('the spending on the screen', () => {
     }
     expect((store.spent as Spent[])[0]).toMatchObject({ from: 10, to: 30, usd: 12, tokens: 12e6 })
 
-    expect(await lines()).toContain('Похоже, лимит изменился: сессия в 1,9 раза больше обычного')
+    expect(await lines()).toContain('Лимит изменился: сессия ×1,9')
     await ui.press({ key: 'spent-toggle' })
     expect(await lines()).toEqual(expect.arrayContaining([
       '≈\u00a018\u00a0млн',
@@ -132,7 +131,7 @@ describe('the spending on the screen', () => {
     ]))
     expect((await ui.findAll({ type: 'Svg' })).map(svg => svg.props.alt)).toContain('Весь лимит по порядку: 34 $, 29 $, 31 $, 60 $')
     await ui.press({ key: 'spent-seen' })
-    expect((await lines()).some(line => line.startsWith('Похоже'))).toBe(false)
+    expect((await lines()).some(line => line.startsWith('Лимит изменился'))).toBe(false)
     expect((store.spent as Spent[])[0]).toMatchObject({ told: 'more' })
     await ui.press({ key: 'spent-toggle' })
     expect((await lines()).some(line => line.startsWith('осталось'))).toBe(false)
@@ -147,7 +146,7 @@ describe('the spending on the screen', () => {
     await ui.press({ key: 'spent-toggle' })
     const lines = (await ui.findAll({ type: 'Text' })).map(({ text }) => text)
     // The window counted from 80% on missed too much to be compared with.
-    expect(lines).toEqual(expect.arrayContaining(['Сравню с прошлыми через 2 окна', 'Сравню с прошлой, когда эта закончится']))
+    expect(lines).toEqual(expect.arrayContaining(['Сравню через 2 сессии', 'Сравню на следующей неделе']))
     expect((await ui.findAll({ type: 'Svg' })).some(svg => /^Весь лимит/.test(String(svg.props.alt)))).toBe(false)
   })
 
@@ -179,7 +178,7 @@ describe('the spending on the screen', () => {
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
     await ui.press({ key: 'spent-toggle' })
-    expect(await ui.find({ type: 'Text', text: /^Начал считать/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Цифр пока нет/ })).toBeDefined()
   })
 
   test('without a subscription there is no button', async ($, on) => {

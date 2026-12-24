@@ -133,7 +133,7 @@ export async function restoreMode($: EngineInterface, t: number) {
     const waiting = resumeOf(r)
     if (waiting !== null && waiting.at >= t - LATE_MS) await update($, resume, () => waiting)
     else if (waiting !== null) {
-      await update($, night, n => ({ ...(n ?? FRESH_NIGHT(t)), stop: 'Продолжение не состоялось: приложение было закрыто.' }))
+      await update($, night, n => ({ ...(n ?? FRESH_NIGHT(t)), stop: 'Не продолжил: приложение было закрыто' }))
       await saveMode($)
     }
     if ((s as { autonomous?: unknown } | null | undefined)?.autonomous === true) {
@@ -200,7 +200,7 @@ async function halt($: EngineInterface, why: string) {
   await log($, n => ({ ...n, stop: why }))
 }
 
-const capText = (week: number, cap: number) => `Неделя на ${week}%, дальше сам не продолжаю (потолок ${cap}%).`
+const capText = (week: number, cap: number) => `Стоп: неделя ${week}%, потолок ${cap}%`
 
 // The work goes on by itself past a limit: the switch says so, the person
 // sleeps, or a message waits for Claude to finish what it could not.
@@ -240,7 +240,7 @@ export async function wakeUp($: EngineInterface) {
   // What the press had picked up goes with it; a turn cut in the night itself is still gone on with.
   if ((await read($, work)).at < sleeping.since && !(await goesOn($))) await cancelResume($)
   await tellSoon($)
-  $.ui.toast('С возвращением! Ночной режим выключен.')
+  $.ui.toast('Ночной режим выключен')
 }
 
 // Claude hears of the night only when it is about to read something, and then
@@ -394,7 +394,7 @@ async function waitAndGoOn($: EngineInterface, error: string, failedAt: number) 
     return waitForReset($, t, isLongOver ? t : t + Math.max(UNKNOWN_RESET_MS, pauseAfter(fails)))
   }
   if (RETRYABLE.has(error)) return goOnAt($, t + pauseAfter(fails), 'error')
-  return halt($, `Claude остановился на ошибке (${error}), сам не продолжаю.`)
+  return halt($, `Стоп: ошибка ${error}`)
 }
 
 async function goOnAt($: EngineInterface, at: number, why: Resume['why']) {
@@ -434,7 +434,7 @@ export async function resumeDue($: EngineInterface, isForced = false) {
   const week = overCap(await read($, limits), weekCap, t)
   if (!isForced && week !== null && weekCap !== null) return halt($, capText(week, weekCap))
   if (!isForced && ((await read($, night))?.resumes ?? 0) >= MAX_RESUMES) {
-    return halt($, `Продолжал ${MAX_RESUMES} раз, дальше сам не продолжаю. Жду тебя.`)
+    return halt($, `Стоп: продолжал уже ${MAX_RESUMES} раз`)
   }
 
   // Whoever clears it sends it, so that it never goes twice.
@@ -454,7 +454,7 @@ export async function resumeDue($: EngineInterface, isForced = false) {
     if (isForced) await update($, isStopped, () => false)
   } catch (err) {
     await log($, n => ({ ...n, resumes: n.resumes - 1 }))
-    await halt($, `Не получилось продолжить: ${err instanceof Error ? err.message : String(err)}`)
+    await halt($, `Не продолжил: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -521,7 +521,7 @@ export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | 
     return null
   }
   if (((await read($, night))?.nudges ?? 0) >= MAX_NUDGES) {
-    await halt($, `Подтолкнул ${MAX_NUDGES} раз, дальше не продолжаю. Жду тебя.`)
+    await halt($, `Стоп: подтолкнул уже ${MAX_NUDGES} раз`)
     return null
   }
 
@@ -529,7 +529,7 @@ export async function nudgeOf($: EngineInterface, e: Stopped): Promise<string | 
   const idle = run.tools === 0 ? run.idle + 1 : 0
   if (idle >= MAX_IDLE_STOPS) {
     await update($, streak, r => ({ ...r, tools: 0, idle: 0 }))
-    await halt($, 'Claude остановился и не продолжает, ждёт тебя.')
+    await halt($, 'Claude остановился, ждёт тебя')
     return null
   }
   await update($, streak, r => ({ ...r, tools: 0, idle }))
