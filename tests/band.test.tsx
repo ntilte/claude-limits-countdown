@@ -403,6 +403,23 @@ describe('gauges on the desktop', () => {
     expect(await ui.find({ key: 'later' })).toBeDefined()
   })
 
+  // The app draws no pictures inside buttons there, and a button left empty by
+  // that shows its name.
+  test('before the first message: pictures outside the buttons, and only what works yet', async ($, on) => {
+    world(on, LIMITS)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, requestId: 'above-prompt-draft', surface: 'desktop' })
+    const buttons = await ui.findAll({ type: 'Button' })
+    expect(buttons.map(button => button.key)).toEqual(['later', 'spent-toggle', 'sleep', 'settings'])
+    for (const button of buttons) {
+      expect(JSON.stringify(button.children)).not.toMatch(/"Svg"/)
+      expect(button.text?.trim()).not.toBe('')
+    }
+    expect(await ui.findAll({ type: 'Svg' })).toHaveLength(2 + 4)
+    expect(await ui.find({ type: 'Text', text: 'Контекст' })).toBeUndefined()
+  })
+
   test('the time picker is a row of its own, the buttons keep their places', async ($, on) => {
     world(on, LIMITS, {}, FILLED)
     composer(on)

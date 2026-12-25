@@ -20,6 +20,7 @@ import {
   world,
 } from './world'
 
+const OFF = modes({ weekCap: null })
 const RESUMED = 'Лимит сбросился. Продолжай с того места, где остановился.'
 const HINT = { type: 'Text', text: /^(Напиши задание|На разрешения|Не продолжу)/ } as const
 const NIGHT_TEXT = /^Без тебя/
@@ -46,38 +47,49 @@ describe('switches', () => {
 
     expect((await ui.find({ key: 'settings' }))?.props.variant).toBeUndefined()
     await ui.press({ key: 'settings' })
-    expect((await ui.findAll({ type: 'Button' })).slice(5).map(button => button.text)).toEqual([
-      'Готово',
-      '○ Продолжать после лимита',
+    expect((await ui.findAll({ type: 'Button' })).slice(6).map(button => button.text)).toEqual([
+      '✓ Продолжать после лимита',
       'Потолок недели: нет',
     ])
 
     await ui.press({ key: 'set-continue' })
     await ui.press({ key: 'set-cap' })
-    expect((await ui.find({ key: 'set-continue' }))?.text).toBe('✓ Продолжать после лимита')
+    expect((await ui.find({ key: 'set-continue' }))?.text).toBe('○ Продолжать после лимита')
     expect((await ui.find({ key: 'set-cap' }))?.text).toBe('Потолок недели: 80%')
     expect(store['mode:one']).toEqual({
-      settings: { autoContinue: true, weekCap: 80 },
+      settings: { autoContinue: false, weekCap: 80 },
       away: null,
       resume: null,
       night: null,
       knowsNight: false,
+      isChosen: true,
       at: NOW,
     })
 
     await ui.press({ key: 'set-done' })
-    expect((await ui.find({ key: 'settings' }))?.props.variant).toBe('primary')
+    expect((await ui.find({ key: 'settings' }))?.props.variant).toBeUndefined()
     expect(await ui.find({ key: 'set-done' })).toBeUndefined()
   })
 
   test('they outlive a restart', async ($, on) => {
-    world(on, LIMITS, modes({ autoContinue: true, away: ASLEEP }))
+    world(on, LIMITS, modes({ autoContinue: false, away: ASLEEP }))
     composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
-    expect((await ui.find({ key: 'settings' }))?.text).toBe('⚙ автопродолжение')
     expect((await ui.find({ key: 'sleep' }))?.props.variant).toBe('primary')
+    await ui.press({ key: 'settings' })
+    expect((await ui.find({ key: 'set-continue' }))?.text).toBe('○ Продолжать после лимита')
+  })
+
+  test('an "off" kept by 0.18 was nobody’s choice', async ($, on) => {
+    world(on, LIMITS, { 'mode:one': { settings: { autoContinue: false, weekCap: 80 }, away: null, resume: null, night: null } })
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await ui.press({ key: 'settings' })
+    expect((await ui.find({ key: 'set-continue' }))?.text).toBe('✓ Продолжать после лимита')
+    expect((await ui.find({ key: 'set-cap' }))?.text).toBe('Потолок недели: 80%')
   })
 })
 
@@ -102,8 +114,18 @@ describe('auto-continue', () => {
     expect(await ui.find({ type: 'Text', text: NIGHT_TEXT })).toBeUndefined()
   })
 
-  test('off, a limit hit waits for the person', async ($, on) => {
+  test('is on in every chat till switched off', async ($, on) => {
     const { skip } = world(on, SPENT_SESSION)
+    const { sent } = composer(on)
+    await $.session.start(START)
+
+    await $.classic.StopFailure({ error: 'rate_limit' })
+    await skip(180 * MIN)
+    expect(sent).toEqual([RESUMED])
+  })
+
+  test('off, a limit hit waits for the person', async ($, on) => {
+    const { skip } = world(on, SPENT_SESSION, OFF)
     const { sent } = composer(on)
     await $.session.start(START)
 
@@ -113,7 +135,7 @@ describe('auto-continue', () => {
   })
 
   test('switched on after the limit was hit, it still waits for the reset', async ($, on) => {
-    const { skip } = world(on, SPENT_SESSION)
+    const { skip } = world(on, SPENT_SESSION, OFF)
     const { sent } = composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -317,7 +339,7 @@ describe('«Я спать»', () => {
   })
 
   test('what a press picked up goes with it; what the night itself waits for stays', async ($, on) => {
-    const { clock } = world(on, SPENT_SESSION)
+    const { clock } = world(on, SPENT_SESSION, OFF)
     composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -393,7 +415,7 @@ describe('«Я спать»', () => {
   })
 
   test('a limit is waited out with no switch of its own, pressed before or after it was hit', async ($, on) => {
-    const { skip } = world(on, SPENT_SESSION)
+    const { skip } = world(on, SPENT_SESSION, OFF)
     const { sent } = composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -497,7 +519,6 @@ describe('«Я спать»', () => {
     composer(on)
     await $.session.start(START)
     expect(told()).toEqual([expect.stringMatching(/автономный режим выключен/)])
-    expect(store['mode:one']).toMatchObject({ settings: { autoContinue: true, weekCap: null }, away: null })
     expect(JSON.stringify(store)).not.toMatch(/autonomous/)
   })
 
@@ -658,7 +679,7 @@ describe('limits as Claude sees them', () => {
   const at = (percentUsed: number, resetsAt = '2026-10-16T20:00:00Z') => [{ kind: 'five_hour', percentUsed, resetsAt }]
 
   test('goes with the person’s message once the limit is near', async ($, on) => {
-    const { told } = world(on, at(89))
+    const { told } = world(on, at(89), OFF)
     composer(on)
     await $.session.start(START)
     await say($, 'Сделай ролик')
@@ -769,7 +790,7 @@ describe('the pause at the end of a window', () => {
   })
 
   test('with nothing to go on by itself, never asked for, or stopped by hand it is only a word', async ($, on) => {
-    world(on, at(97))
+    world(on, at(97), OFF)
     const { sent } = composer(on)
     await $.session.start(START)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })

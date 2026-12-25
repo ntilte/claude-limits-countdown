@@ -59,11 +59,15 @@ const FRESH_NIGHT = (since: number): Night => ({ since, resumes: 0, nudges: 0, s
 
 const numberOf = (value: unknown) => (typeof value === 'number' ? value : 0)
 
-function settingsOf(value: unknown): ModeSettings | null {
+// Up to 0.18 the continuation was off until switched on, so an "off" of theirs
+// is nobody's choice: `isChosen` tells the ones that are.
+function settingsOf(value: unknown, isChosen: boolean): ModeSettings | null {
   if (typeof value !== 'object' || value === null) return null
   const { autoContinue, weekCap } = value as ModeSettings
-  return { autoContinue: autoContinue === true, weekCap: typeof weekCap === 'number' ? weekCap : null }
+  return { autoContinue: autoContinue !== false || !isChosen, weekCap: typeof weekCap === 'number' ? weekCap : null }
 }
+
+const isDefault = (s: ModeSettings) => s.autoContinue === NO_SETTINGS.autoContinue && s.weekCap === NO_SETTINGS.weekCap
 
 function awayOf(value: unknown): Away | null {
   if (typeof value !== 'object' || value === null) return null
@@ -105,12 +109,11 @@ async function saveMode($: EngineInterface) {
     night: await read($, night),
     knowsNight: await read($, knowsNight),
   }
-  const isPlain =
-    !kept.settings.autoContinue && kept.settings.weekCap === null && !kept.away && !kept.resume && !kept.night && !kept.knowsNight
+  const isPlain = isDefault(kept.settings) && !kept.away && !kept.resume && !kept.night && !kept.knowsNight
   try {
     const key = await sessionKey($, 'mode')
     if (isPlain) await $.store.delete(key)
-    else await $.store.set(key, { ...kept, at: await $.clock.now() })
+    else await $.store.set(key, { ...kept, isChosen: true, at: await $.clock.now() })
   } catch {
     // kept for this run only
   }
@@ -121,7 +124,7 @@ export async function restoreMode($: EngineInterface, t: number) {
     const kept = await $.store.get(await sessionKey($, 'mode'))
     if (typeof kept !== 'object' || kept === null) return
     const { settings: s, away: a, resume: r, night: n } = kept as Record<string, unknown>
-    const switches = settingsOf(s)
+    const switches = settingsOf(s, (kept as { isChosen?: unknown }).isChosen === true)
     if (switches !== null) await update($, settings, () => switches)
     const sleeping = awayOf(a)
     if (sleeping !== null) await update($, away, () => sleeping)
@@ -141,7 +144,7 @@ export async function restoreMode($: EngineInterface, t: number) {
       await saveMode($)
     }
   } catch {
-    // the switches start off
+    // the switches start as they come
   }
 }
 
@@ -164,7 +167,7 @@ export async function forgetOld($: EngineInterface, t: number) {
 // which knows nothing of the night yet. The one it ended is asleep no more.
 export async function moveMode($: EngineInterface, switches: ModeSettings, sleeping: Away | null, from: string) {
   await $.store.delete(from).catch(() => undefined)
-  if (sleeping === null && !switches.autoContinue && switches.weekCap === null) return
+  if (sleeping === null && isDefault(switches)) return
   await update($, settings, () => switches)
   await update($, away, () => sleeping)
   await update($, knowsNight, () => false)

@@ -23,7 +23,7 @@ A mod for [Claude Code](https://claude.com/claude-code). It works in the termina
 /plugin install limits-countdown --marketplace ntilte/claude-limits-countdown
 ```
 
-Then type `/reload-plugins` in the chats that are already open. You need a Claude Code that supports mods (tested on 2.1.355).
+Then type `/reload-plugins` in the chats that are already open. You need a Claude Code that supports mods (tested on 2.1.358).
 
 ## What it does
 
@@ -81,7 +81,7 @@ Claude is told about the limit only near its end, so that it does not hurry thro
 - From 90% of the session (95% of the week) it hears that this is no deadline: keep the quality and save as you go.
 - From 96% it finishes the current step, writes what is done and what is left, and pauses. A minute after the reset the mod asks it to go on, with a full limit.
 
-The mod goes on by itself in night mode or with “Continue after a limit” turned on in the settings.
+The mod does this in every chat. To keep one waiting for you instead, turn “Continue after a limit” off in its settings.
 
 ## Permissions
 
@@ -107,7 +107,7 @@ For the first hour you can still add tasks. After that your first message ends t
 
 The ⚙ settings belong to one chat and survive a restart.
 
-- **Continue after a limit:** wait for the reset in the daytime too.
+- **Continue after a limit:** on from the start. Turned off, the work goes on by itself only in night mode.
 - **Weekly cap:** past 80, 90 or 95% of the week the mod continues nothing on its own.
 
 ## Good to know

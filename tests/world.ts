@@ -142,7 +142,7 @@ export const say = ($: Engine, text: string) => $.prompt.submit({ text, origin: 
 
 // What a session kept of its switches and of the night.
 export function modes({ away = null, night = null, ...switches }: Partial<ModeSettings> & { away?: unknown; night?: unknown }) {
-  return { 'mode:one': { settings: { autoContinue: false, weekCap: 90, ...switches }, away, resume: null, night } }
+  return { 'mode:one': { settings: { autoContinue: false, weekCap: 90, ...switches }, away, resume: null, night, isChosen: true } }
 }
 export const ASLEEP = { since: NOW }
 

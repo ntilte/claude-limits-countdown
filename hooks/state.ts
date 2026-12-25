@@ -4,7 +4,7 @@ import type { ModeSettings, Streak, Work } from '../types'
 
 // The values each file keeps in `$.state` are declared in that file, as the
 // engine's scan reads them there; these are the starting values they share.
-export const NO_SETTINGS: ModeSettings = { autoContinue: false, weekCap: null }
+export const NO_SETTINGS: ModeSettings = { autoContinue: true, weekCap: null }
 export const NO_STREAK: Streak = { tools: 0, idle: 0, resumedAt: 0, fails: 0 }
 export const NO_WORK: Work = { state: 'fresh', at: 0 }
 

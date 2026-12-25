@@ -136,6 +136,8 @@ const ACCESS: Record<string, string | undefined> = {
 }
 const ASKING = new Set(['default', 'acceptEdits', 'plan'])
 const ACCESS_LIST = '/permissions'
+// The band's name on the page of a new chat, till its first message is sent.
+const UNSENT = 'above-prompt-draft'
 
 const plainContext = ({ tokens, window, percent }: SessionContextUsage): Context => ({
   window,
@@ -297,6 +299,11 @@ async function tick($: EngineInterface) {
 const NARROW = 50
 const NARROWEST = 38
 const TILES = 35
+// More than any picture button takes: the app cuts it to the picture's size.
+const TILE = { columns: 6, lines: 2 } as const
+// A button that paints nothing shows its name instead, and a space counts as
+// nothing. This is the braille sign with no dots: text that cannot be seen.
+const BLANK = '\u2800'
 const METER = 13
 const METER_LEAST = 8
 // A column on the desktop, in pixels: a digit of its font.
@@ -596,7 +603,9 @@ export const register: Register = on => {
     const isNarrow = Svg !== undefined && columns < NARROW
     const quiet = Svg === undefined ? {} : { size: 'footnote' as const }
 
-    // A button as a picture; what it does shows under the pointer.
+    // A button as a picture; what it does shows under the pointer. The picture
+    // lies under a clear button, not in it: before a chat's first message the app
+    // draws no pictures inside buttons and puts their names there instead.
     const tile = (
       key: string,
       icon: Icon,
@@ -611,9 +620,14 @@ export const register: Register = on => {
       const height = isSmall ? 26 : 30
       return (
         <Box key={`${key}-tile`} flexShrink={0}>
-          <Button key={key} label={label} plain {...(look.isOn ? { variant: 'primary' as const } : {})} onPress={onPress}>
-            <Svg source={tileOf({ icon, width, height, ...rest })} alt={label} width={width} height={height} />
-          </Button>
+          <Svg source={tileOf({ icon, width, height, ...rest })} alt="" width={width} height={height} />
+          <Box position="absolute" top={0} bottom={0} left={0} right={0}>
+            <Button key={key} label={label} plain {...(look.isOn ? { variant: 'primary' as const } : {})} onPress={onPress}>
+              <Box width={TILE.columns} height={TILE.lines}>
+                <Text>{BLANK}</Text>
+              </Box>
+            </Button>
+          </Box>
           <Box position="absolute" bottom={2} left={0} display="none" hover={{ display: 'flex' }} borderStyle="round" backgroundColor="userMessageBackground">
             <Text size="caption">{hint}</Text>
           </Box>
@@ -1062,8 +1076,8 @@ export const register: Register = on => {
         <Button key="sleep" label="☾" {...(sleeping === null ? { dimColor: true } : { variant: 'primary' as const })} onPress={flipSleep} />,
         <Button
           key="settings"
-          label={switches.autoContinue ? '⚙ автопродолжение' : '⚙'}
-          {...(switches.autoContinue ? {} : { dimColor: true })}
+          label="⚙"
+          dimColor
           onPress={() => void openSettings()}
         />,
       ]
@@ -1115,7 +1129,9 @@ export const register: Register = on => {
     // of one size in one row: beside the gauges where there is room, under them
     // where there is not. The buttons keep their places; what one of them asks
     // is a row of its own at the bottom.
-    const fill = contextMeter(await read($, context), await read($, compactedTo))
+    // Before the first message there is no context yet, and no reaching the prompt box.
+    const isUnsent = e.requestId === UNSENT
+    const fill = isUnsent ? null : contextMeter(await read($, context), await read($, compactedTo))
     const meters = [...limitMeters(list, t), ...(fill === null ? [] : [fill])]
     const isOneRow = meters.length > 0 && columns - TILES >= meters.length * METER
     const room = isOneRow ? columns - TILES : columns
@@ -1146,7 +1162,7 @@ export const register: Register = on => {
     const waits = e.props.isWorking && !compacting
     const tiles = (
       <Box key="tiles" flexDirection="row" justifyContent="center" alignItems="center" columnGap={1} flexShrink={0}>
-        {fill === null
+        {fill === null || isUnsent
           ? []
           : tile(
               'compact',
@@ -1160,7 +1176,7 @@ export const register: Register = on => {
           isOn: picking || choice !== null,
         })}
         {hasLimits ? tile('spent-toggle', 'money', spentLabel, spentLabel, flipSpent, { color: 'success', isOn: isSpentShown }) : []}
-        {ACCESS[mode] === undefined
+        {ACCESS[mode] === undefined || isUnsent
           ? []
           : tile('access', mode === 'bypassPermissions' ? 'unlock' : 'lock', 'Доступ', `Доступ: ${ACCESS[mode]}`, openAccess, {
               ...(mode === 'bypassPermissions' ? { color: 'warning' } : mode === 'auto' ? { color: 'suggestion' } : {}),
@@ -1175,7 +1191,7 @@ export const register: Register = on => {
           'Настройки',
           'Настройки',
           () => void (setting ? update($, isSetting, () => false) : openSettings()),
-          { ...(switches.autoContinue ? { color: 'suggestion' } : {}), isOn: setting || switches.autoContinue },
+          { isOn: setting },
         )}
       </Box>
     )
