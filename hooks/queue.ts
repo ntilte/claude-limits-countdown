@@ -2,11 +2,11 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { Armed, Later, Limit, Work } from '../types'
-import { formatIn } from './format'
+import { formatIn, formatLeft } from './format'
 import { nextReset, spentUntil } from './limits'
 import { noteSent } from './night'
 import { withPictures } from './pictures'
-import { AFTER_RESET_MS, claim, NO_WORK, PENDING, PRESSED, sessionKey } from './state'
+import { AFTER_RESET_MS, claim, MIN_MS, NO_WORK, PENDING, PRESSED, sessionKey } from './state'
 
 const limits = atom({ plugin: 'limits-countdown', key: 'limits' } as const, [])
 const limitsAt = atom({ plugin: 'limits-countdown', key: 'limitsAt' } as const, 0)
@@ -160,6 +160,16 @@ export function whenOf(list: readonly Later[], item: Later, t: number): string {
   if (item.waitsFor !== undefined) return ordinalReset(cycleOf(list, item))
   if (item.after !== undefined) return 'после следующего сброса'
   return item.dueAt <= t ? 'отправляю' : formatIn(item.dueAt - t)
+}
+
+// The same in as few words as a column has room for.
+export function whenShort(list: readonly Later[], item: Later, t: number, isBusy: boolean): string {
+  if (item.isHeld) return 'не ушло'
+  if (item.isNext) return whenOf(list, item, t)
+  if (item.waitsFor !== undefined) return `${cycleOf(list, item)}-й сброс`
+  if (item.after !== undefined) return 'после сброса'
+  if (item.dueAt <= t) return isBusy ? 'когда закончит' : 'отправляю'
+  return item.dueAt - t < MIN_MS ? '< 1 мин' : formatLeft(item.dueAt - t)
 }
 
 const totalOf = (count: number) => (count > 1 ? ` Всего: ${count}.` : '')

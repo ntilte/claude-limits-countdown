@@ -40,7 +40,7 @@ const QUEUE_SLACK_MS = 5 * MIN_MS
 // took an hour.
 const LEFT_RUNNING_MS = 60 * MIN_MS
 const RETRYABLE = new Set(['overloaded', 'server_error', 'unknown', 'max_output_tokens'])
-export const CAPS: readonly (number | null)[] = [80, 90, 95, null]
+export const CAPS: readonly (number | null)[] = [null, 80, 90, 95]
 // The word on a line of its own, or a last sentence of one word: «пока не пишу
 // ГОТОВО» is not it.
 const DONE = /(?:^|\n|[.!?…]\s)[^\p{L}\p{N}\n]*(?:ГОТОВО|DONE)[^\p{L}\p{N}]*$/u
@@ -325,7 +325,8 @@ export async function turnBegan($: EngineInterface) {
   if ((await read($, resume)) !== null) await cancelResume($)
   const summary = await read($, night)
   if (summary === null || (!summary.isDone && summary.stop === undefined)) return
-  await log($, ({ isDone: _, stop: __, ...rest }) => rest)
+  // The person's own turn in the morning: the night they answer about ended as it did.
+  await log($, ({ isDone, stop: _, ...rest }) => (isDone && rest.isSeen ? { ...rest, isDone } : rest))
 }
 
 // A turn that ended in no other way the mod hears of: stopped by hand.
@@ -450,7 +451,7 @@ export async function resumeDue($: EngineInterface, isForced = false) {
   // Another window with the same chat open has gone on already.
   if (waiting.madeAt !== undefined && !(await claim($, `${await sessionKey($, 'resume')}@${waiting.madeAt}`))) return
   await update($, streak, run => ({ ...run, resumedAt: t, tools: 0, idle: 0 }))
-  await log($, n => ({ ...n, resumes: n.resumes + 1 }))
+  await log($, ({ isDone: _, ...n }) => ({ ...n, resumes: n.resumes + 1 }))
   try {
     const sent = await $.prompt.submit({ text: RESUME_TEXT[waiting.why], asUser: true, ...(isForced ? { consent: PRESSED } : {}) })
     if (sent.drop !== undefined) throw new Error(sent.drop)

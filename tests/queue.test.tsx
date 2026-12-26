@@ -2,8 +2,8 @@ import { describe, expect } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
 
-import { parseDelay, preview } from '../hooks/format'
-import { ASLEEP, BAND, composer, FILLED, finish, LATER_TEXT, LIMITS, LOCKED, MIN, modes, NOW, say, SPENT_SESSION, START, test, TICK, turn, TYPED, world } from './world'
+import { formatAt, parseDelay, preview } from '../hooks/format'
+import { ASLEEP, BAND, composer, FILLED, finish, LATER_TEXT, LIMITS, LOCKED, MIN, modes, NOW, queueRows, say, SPENT_SESSION, START, test, TICK, turn, TYPED, world } from './world'
 
 describe('parseDelay', () => {
   test('minutes, hours and both, in Russian or Latin letters', async () => {
@@ -388,7 +388,10 @@ describe('several messages', () => {
     await $.command.run({ command: 'later', args: '1ч Два', ...TYPED })
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    expect((await ui.findAll(LATER_ROWS)).map(t => t.text)).toEqual(['Через 30 мин: «Раз»', 'Через 1 ч: «Два»'])
+    expect(await queueRows(ui)).toEqual([
+      { seen: ['30 мин', 'Раз'], card: [`Уйдёт ${formatAt(NOW + 30 * MIN, NOW)}`] },
+      { seen: ['1 ч', 'Два'], card: [`Уйдёт ${formatAt(NOW + 60 * MIN, NOW)}`] },
+    ])
     // The rows go from edge to edge, so the buttons line up on the right.
     const list = await ui.find({ key: 'later-list' })
     expect(list?.props.alignItems).toBe('stretch')
@@ -404,6 +407,38 @@ describe('several messages', () => {
       'later-now-2',
       'later-cancel-2',
     ])
+  })
+
+  test('a text too long for its row shows whole under the pointer', async ($, on) => {
+    world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    const long = 'Запусти тесты и собери отчёт по всем трём веткам'
+    await $.command.run({ command: 'later', args: `2ч ${long}`, ...TYPED })
+    const at = `Уйдёт ${formatAt(NOW + 120 * MIN, NOW)}`
+    const look = async (bodyColumns: number) =>
+      queueRows(await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns }, surface: 'desktop' }))
+    expect(await look(80)).toEqual([{ seen: ['2 ч', long], card: [at] }])
+    expect(await look(30)).toEqual([{ seen: ['2 ч', long], card: [at, long] }])
+  })
+
+  test('past five a button brings out the rest and folds them again', async ($, on) => {
+    world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    for (let i = 1; i <= 7; i += 1) await $.command.run({ command: 'later', args: `${i}ч Дело ${i}`, ...TYPED })
+    for (const surface of ['desktop', 'terminal'] as const) {
+      const ui = await $.ui.mount({ ...BAND, surface })
+      const count = async () => (await ui.findAll({ type: 'Button' })).filter(({ key }) => /^later-now-/.test(key ?? '')).length
+      expect(await count()).toBe(5)
+      expect((await ui.find({ key: 'later-more' }))?.text).toBe('Ещё 2')
+      await ui.press({ key: 'later-more' })
+      expect(await count()).toBe(7)
+      expect((await ui.find({ key: 'later-more' }))?.text).toBe('Свернуть')
+      await ui.press({ key: 'later-more' })
+      expect(await count()).toBe(5)
+      await ui.unmount()
+    }
   })
 })
 
@@ -557,10 +592,10 @@ describe('once Claude is done', () => {
     await $.turn.start({ text: '', turnId: 'turn' })
 
     for (const args of ['2ч Раз', 'потом Два', '30 Три']) await $.command.run({ command: 'later', args, ...TYPED })
-    expect((await ui.findAll({ type: 'Text', text: LATER_TEXT })).map(t => t.text)).toEqual([
-      'Когда закончит: «Два»',
-      'Через 30 мин: «Три»',
-      'Через 2 ч: «Раз»',
+    expect((await queueRows(ui)).map(row => row.seen)).toEqual([
+      ['когда закончит', 'Два'],
+      ['30 мин', 'Три'],
+      ['2 ч', 'Раз'],
     ])
   })
 
@@ -826,7 +861,7 @@ describe('pictures', () => {
     await ui.press({ key: 'later-30' })
 
     expect((await picture($, 'Поправь как тут', 2)).drop).toBe('Всё в порядке. Отложено: отправлю через 30 мин.')
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 30 мин: «Поправь как тут + 2 скриншота»')
+    expect((await queueRows(ui)).map(row => row.seen)).toEqual([['30 мин', 'Поправь как тут', '+ 2 скриншота']])
     await skip(31 * MIN)
     expect(sent).toEqual([`Поправь как тут\n\n${LINE(`${LATER}-2.png`)}\n${LINE(`${LATER}-3.png`)}`])
   })
@@ -839,7 +874,7 @@ describe('pictures', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-30' })
-    expect((await ui.find({ type: 'Text', text: LATER_TEXT }))?.text).toBe('Через 30 мин: «Поправь как тут»')
+    expect((await queueRows(ui)).map(row => row.seen)).toEqual([['30 мин', 'Поправь как тут']])
     expect(await ui.find({ type: 'Text', text: /^Был скриншот/ })).toBeDefined()
 
     expect((await picture($)).drop).toMatch(/^Всё в порядке.* Скриншот добавлен к «.+ \+ скриншот», через .+\.$/)
@@ -917,7 +952,7 @@ describe('after Stop', () => {
     expect(await ui.find({ type: 'Text', text: STOPPED })).toBeDefined()
     await skip(61 * MIN)
     expect(sent).toEqual([])
-    expect((await ui.find({ type: 'Text', text: /^Не ушло/ }))?.text).toBe('Не ушло вовремя: «Собери обложку»')
+    expect((await queueRows(ui))[0]).toEqual({ seen: ['не ушло', 'Собери обложку'], card: ['Не ушло вовремя'] })
 
     // The press is the person's own word: the rest goes by itself again.
     await ui.press({ key: 'later-now-1' })

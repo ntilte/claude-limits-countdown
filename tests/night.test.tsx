@@ -1,5 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 
+import { nightDetails, nightTitle } from '../hooks/night-panel'
 import { isSameQuestion, mergeQuestions, questionsOf } from '../hooks/questions'
 import {
   ASLEEP,
@@ -24,6 +25,7 @@ const OFF = modes({ weekCap: null })
 const RESUMED = 'Лимит сбросился. Продолжай с того места, где остановился.'
 const HINT = { type: 'Text', text: /^(Напиши задание|На разрешения|Не продолжу)/ } as const
 const NIGHT_TEXT = /^Без тебя/
+const MORNING_TEXT = /^(Ночь|Продолжил|Без тебя)/
 const NIGHT_NOTE = /^Пользователь нажал кнопку «Я спать»/
 const DAY_NOTE = /^Пользователь вернулся/
 const NEAR_NOTE = /^Лимиты подписки пользователя на исходе/
@@ -49,13 +51,19 @@ describe('switches', () => {
     await ui.press({ key: 'settings' })
     expect((await ui.findAll({ type: 'Button' })).slice(6).map(button => button.text)).toEqual([
       '✓ Продолжать после лимита',
-      'Потолок недели: нет',
+      'нет',
+      '80%',
+      '90%',
+      '95%',
     ])
+    const cap = async () => (await ui.findAll({ type: 'Button' })).filter(({ key, props }) => /^set-cap/.test(key ?? '') && props.variant === 'primary').map(button => button.text)
+    expect(await cap()).toEqual(['нет'])
 
     await ui.press({ key: 'set-continue' })
-    await ui.press({ key: 'set-cap' })
+    await ui.press({ key: 'set-cap-90' })
+    await ui.press({ key: 'set-cap-80' })
     expect((await ui.find({ key: 'set-continue' }))?.text).toBe('○ Продолжать после лимита')
-    expect((await ui.find({ key: 'set-cap' }))?.text).toBe('Потолок недели: 80%')
+    expect(await cap()).toEqual(['80%'])
     expect(store['mode:one']).toEqual({
       settings: { autoContinue: false, weekCap: 80 },
       away: null,
@@ -89,7 +97,7 @@ describe('switches', () => {
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
     await ui.press({ key: 'settings' })
     expect((await ui.find({ key: 'set-continue' }))?.text).toBe('✓ Продолжать после лимита')
-    expect((await ui.find({ key: 'set-cap' }))?.text).toBe('Потолок недели: 80%')
+    expect((await ui.find({ key: 'set-cap-80' }))?.props.variant).toBe('primary')
   })
 })
 
@@ -656,7 +664,8 @@ describe('questions for the morning', () => {
     await turn($, { reply: 'Ещё одно дело.\n\n## Вопросы на потом\n1. Страницу 12 переписать?\n\nГОТОВО' })
     await skip(480 * MIN)
 
-    expect((await ui.find({ type: 'Text', text: NIGHT_TEXT }))?.text).toBe('Без тебя: 3 вопроса, готово')
+    expect((await ui.find({ type: 'Text', text: MORNING_TEXT }))?.text).toBe('Ночь: всё готово')
+    expect((await ui.find({ key: 'night-questions' }))?.text).toBe('3 вопроса')
     await ui.press({ key: 'night-questions' })
     expect((await ui.findAll({ type: 'Text', text: /^\d\. / })).map(t => t.text)).toEqual([
       '1. Страницу 12 переписать?',
@@ -667,11 +676,46 @@ describe('questions for the morning', () => {
     await say($, '1 да, 3 нет')
     expect(told()[0]).toMatch(/^Над полем ввода пользователь видит[^]*\n1\. Страницу 12 переписать\?\n2\. Заголовок[^]*\n3\. Кнопка/)
     expect(told()[1]).toMatch(DAY_NOTE)
-    expect(await ui.find({ type: 'Text', text: NIGHT_TEXT })).toBeDefined()
+    // The turn this message starts is theirs: how the night ended stays.
+    await turn($, { reply: 'Сделано.' })
+    expect((await ui.find({ type: 'Text', text: MORNING_TEXT }))?.text).toBe('Ночь: всё готово')
 
     await say($, 'И ещё одно')
-    expect(await ui.find({ type: 'Text', text: NIGHT_TEXT })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: MORNING_TEXT })).toBeUndefined()
     expect(told()).toHaveLength(2)
+  })
+
+  test('work that goes on by itself after that is news again', async ($, on) => {
+    const { skip, usage } = world(on, LIMITS, modes({ autoContinue: true, away: ASLEEP }))
+    const { sent } = composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    await turn($, { reply: LIST })
+    await skip(480 * MIN)
+    await say($, '1 да')
+    await $.turn.start({ text: '', turnId: 'turn' })
+    usage.rateLimits = []
+    await $.classic.StopFailure({ error: 'overloaded' })
+    await skip(10 * MIN)
+    expect(sent).toHaveLength(2)
+    expect((await ui.find({ type: 'Text', text: MORNING_TEXT }))?.text).toBe('Продолжил без тебя')
+  })
+
+  test('on the desktop how it ended is in sight, the figures under the pointer', async () => {
+    const log = { since: NOW, resumes: 0, nudges: 0, sent: 0, refusals: 0, questions: [] as string[] }
+    expect(nightTitle({ ...log, resumes: 2, sent: 3, isDone: true })).toBe('Ночь: всё готово')
+    expect(nightDetails({ ...log, resumes: 2, nudges: 1, sent: 3, refusals: 1 })).toEqual([
+      'Продолжений: 2',
+      'Остановок на полпути: 1',
+      'Отправлено заданий: 3',
+      'Отказов в разрешении: 1',
+    ])
+    // What was not allowed may be left undone, so it is said.
+    expect(nightTitle({ ...log, refusals: 1, isDone: true })).toBe('Ночь: готово, 1 отказ')
+    expect(nightTitle({ ...log, resumes: 1 })).toBe('Продолжил без тебя')
+    expect(nightTitle({ ...log, sent: 1, refusals: 2 })).toBe('Без тебя: 1 задание, 2 отказа')
+    expect(nightTitle({ ...log, questions: ['Удалить кэш?'] })).toBe('Без тебя')
+    expect(nightTitle({ ...log, resumes: 1, stop: 'Не продолжил: приложение было закрыто' })).toBe('Не продолжил: приложение было закрыто')
   })
 })
 

@@ -3,8 +3,8 @@ import type { Engine } from 'claude-code/testing'
 import type { On, SessionRateLimit } from 'claude-code'
 
 import type { Reading } from '../types'
-import { formatIn, formatLeft, formatTokens } from '../hooks/format'
-import { BAND, composer, FILLED, LIMITS, MIN, NOW, say, START, test, TICK, world } from './world'
+import { formatAt, formatIn, formatLeft, formatTokens } from '../hooks/format'
+import { BAND, composer, FILLED, LIMITS, MIN, NOW, say, START, test, TICK, wordsOf, world } from './world'
 
 const SUMMARY = [{ role: 'user' as const, text: 'Сводка разговора', toolUses: [] }]
 const SURFACES = ['terminal'] as const
@@ -20,6 +20,19 @@ describe('formatLeft', () => {
     expect(formatLeft(30_000)).toBe('меньше минуты')
     expect(formatIn(45 * MIN)).toBe('через 45 мин')
     expect(formatIn(30_000)).toBe('меньше чем через минуту')
+  })
+})
+
+describe('formatAt', () => {
+  test('the hour today and tomorrow, the day within a week, else the date', async () => {
+    const at = (day: number, hour: number, minute = 0, second = 0) => new Date(2026, 11, day, hour, minute, second).getTime()
+    const now = at(26, 13, 5) // a Saturday, by the clock of whatever computer this is
+    expect(formatAt(at(26, 14, 30), now)).toBe('в 14:30')
+    expect(formatAt(at(26, 14, 29, 59), now)).toBe('в 14:30')
+    expect(formatAt(at(27, 2, 10), now)).toBe('завтра в 2:10')
+    expect(formatAt(at(29, 9, 5), now)).toBe('во вторник в 9:05')
+    expect(formatAt(at(30, 5, 45), now)).toBe('в среду в 5:45')
+    expect(formatAt(at(33, 5, 45), now)).toBe('2.01 в 5:45')
   })
 })
 
@@ -262,7 +275,7 @@ describe('context', () => {
       expect(texts.map(t => t.props.color ?? (t.props.dimColor ? 'dim' : undefined))).toEqual([
         'suggestion',
         'merged',
-        'claude',
+        'text',
         'dim',
       ])
       await ui.press({ key: 'compact-no' })
@@ -396,11 +409,27 @@ describe('gauges on the desktop', () => {
     await $.session.measure({ context: FILLED, rateLimits: LIMITS, changed: ['context'] })
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
-    const texts = (await ui.findAll({ type: 'Text' })).map(text => text.text)
-    expect(texts.slice(0, 9)).toEqual(['Сессия', '8%', '2 ч 54 мин', 'Неделя', '5%', '3 д 5 ч', 'Контекст', '12%', '120k из 1M'])
+    const words = wordsOf(await ui.find({ key: 'meters' }))
+    expect(words.seen).toEqual(['Сессия', '8%', '2 ч 54 мин', 'Неделя', '5%', '3 д 5 ч', 'Контекст', '12%', '120k из 1M'])
+    // Under the pointer, the time of the reset by the clock.
+    expect(words.card).toEqual(LIMITS.map(({ resetsAt = '' }) => `Сброс ${formatAt(Date.parse(resetsAt), NOW)}`).reverse())
     expect(await ui.findAll({ type: 'Svg' })).toHaveLength(3 + 5)
     expect(await ui.find({ key: 'compact' })).toBeDefined()
     expect(await ui.find({ key: 'later' })).toBeDefined()
+  })
+
+  test('the context has a colour only as it runs out, the banknote only its own', async ($, on) => {
+    const { usage } = world(on, LIMITS, {}, FILLED)
+    composer(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const bar = async () => String((await ui.findAll({ type: 'Svg' })).find(({ props }) => String(props.alt).startsWith('Контекст'))?.props.source)
+    expect(await bar()).not.toMatch(/fill="#(?!888888)/)
+    expect(JSON.stringify(await ui.find({ key: 'spent-toggle-tile' }))).not.toMatch(/#46A758/)
+
+    usage.context = { tokens: 780_000, window: 1_000_000, percent: 78 }
+    await $.session.measure({ context: usage.context, rateLimits: [], changed: ['context'] })
+    expect(await bar()).toMatch(/fill="#E0A030"/)
   })
 
   // The app draws no pictures inside buttons there, and a button left empty by
@@ -450,7 +479,7 @@ describe('gauges on the desktop', () => {
     await ui.press({ key: 'compact' })
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'compact-yes', 'compact-no'])
     await ui.press({ key: 'settings' })
-    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'set-done', 'set-continue', 'set-cap'])
+    expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual([...TILES, 'set-done', 'set-continue', 'set-cap-none', 'set-cap-80', 'set-cap-90', 'set-cap-95'])
     await ui.press({ key: 'later' })
     await ui.press({ key: 'later-cancel' })
     expect((await ui.findAll({ type: 'Button' })).map(button => button.key)).toEqual(TILES)

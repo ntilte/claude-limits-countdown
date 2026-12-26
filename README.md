@@ -29,7 +29,7 @@ Then type `/reload-plugins` in the chats that are already open. You need a Claud
 
 | | |
 | --- | --- |
-| **Limits** | Time left until the session and the week reset, the same in every chat. |
+| **Limits** | Time left until the session and the week reset, the same in every chat. Hover to see the exact time. |
 | **Context** | How full the window is, with a button to compact it. |
 | **Send later** | Messages that go at a set time, once Claude is done, or after a reset. Screenshots too. |
 | **Usage** | Tokens spent and left, and a warning when the limit itself has changed. |
@@ -45,7 +45,7 @@ Then type `/reload-plugins` in the chats that are already open. You need a Claud
 
 Write a message, press the clock and pick when it goes: once Claude is done, in 30 minutes, 1 or 2 hours, after the reset, or at a time of your own (`90`, `2ч`, `1ч30м`).
 
-- Several messages wait in a queue and go in order, each as a task of its own.
+- Several messages wait in a queue and go in order, each as a task of its own. Hover to read one in full.
 - If the limit is spent when a message is due, it waits for the reset.
 - Cancelling puts the text back into the prompt box.
 - With a screenshot, pick the time first and then send the message. If the text was written before that, press Enter once more to add the picture.

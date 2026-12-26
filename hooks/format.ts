@@ -26,6 +26,21 @@ export function formatLeft(ms: number): string {
 // "через 2 ч", "меньше чем через минуту".
 export const formatIn = (ms: number) => (ms < 60_000 ? 'меньше чем через минуту' : `через ${formatLeft(ms)}`)
 
+const DAYS = ['в воскресенье', 'в понедельник', 'во вторник', 'в среду', 'в четверг', 'в пятницу', 'в субботу']
+const two = (n: number) => String(n).padStart(2, '0')
+const midnight = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime()
+
+// The clock's own time, by the computer's zone: "в 14:30", "завтра в 2:10",
+// "в среду в 5:45", and by its date once the day's name would be today's again.
+export function formatAt(ms: number, now: number): string {
+  const at = new Date(Math.round(ms / 60_000) * 60_000)
+  const time = `в ${at.getHours()}:${two(at.getMinutes())}`
+  const days = Math.round((midnight(at) - midnight(new Date(now))) / 86_400_000)
+  if (days === 0) return time
+  if (days === 1) return `завтра ${time}`
+  return `${days > 1 && days < 7 ? DAYS[at.getDay()] : `${at.getDate()}.${two(at.getMonth() + 1)}`} ${time}`
+}
+
 function rank(kind: string): number {
   const i = ORDER.indexOf(kind)
   return i === -1 ? ORDER.length : i
@@ -37,8 +52,7 @@ export type Row = { text: string; color: string }
 function colorOf(kind: string): string {
   if (kind === 'five_hour') return 'suggestion'
   if (kind.startsWith('seven_day')) return 'merged'
-  if (kind === 'context') return 'claude'
-  return 'text'
+  return 'text' // the context's too: a colour there means that it runs out
 }
 
 // Near the edge the group's own colour gives way to a warning.
@@ -149,10 +163,12 @@ export function plural(n: number, one: string, few: string, many: string): strin
 }
 
 // A message as the lists name it: its start, and whether a picture goes with it.
-export function titleOf({ text, pictures = [] }: { text: string; pictures?: readonly string[] }, max?: number): string {
-  const extra = pictures.length === 0 ? '' : pictures.length === 1 ? 'скриншот' : plural(pictures.length, 'скриншот', 'скриншота', 'скриншотов')
-  return `«${[preview(text, max), extra].filter(part => part !== '').join(' + ')}»`
+export function titleOf(message: { text: string; pictures?: readonly string[] }, max?: number): string {
+  return `«${[preview(message.text, max), picturesOf(message)].filter(part => part !== '').join(' + ')}»`
 }
+
+export const picturesOf = ({ pictures = [] }: { pictures?: readonly string[] }) =>
+  pictures.length === 0 ? '' : pictures.length === 1 ? 'скриншот' : plural(pictures.length, 'скриншот', 'скриншота', 'скриншотов')
 
 export const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
@@ -163,8 +179,9 @@ export function preview(text: string, max = 28): string {
 }
 
 // One gauge of the band where a surface draws bars: its name, the coloured
-// figure beside it, a quiet detail under the bar and how full the bar is.
-export type Meter = { key: string; name: string; value: string; detail: string; color: string; percent: number }
+// figure beside it, a quiet detail under the bar, how full the bar is, and what
+// shows under the pointer.
+export type Meter = { key: string; name: string; value: string; detail: string; color: string; percent: number; hint?: string }
 
 export function limitMeters(limits: readonly Limit[], now: number): Meter[] {
   return [...limits]
@@ -184,6 +201,7 @@ export function limitMeters(limits: readonly Limit[], now: number): Meter[] {
         detail: Number.isNaN(resetsAt) ? '' : formatLeft(resetsAt - now),
         color: toneOf(limit.kind, percent),
         percent,
+        ...(Number.isNaN(resetsAt) ? {} : { hint: `Сброс ${formatAt(resetsAt, now)}` }),
       }
     })
 }

@@ -3,7 +3,6 @@
 export const HEX: Record<string, string> = {
   suggestion: '#5B9DF0',
   merged: '#A78BFA',
-  claude: '#D97757',
   warning: '#E0A030',
   error: '#E5484D',
   success: '#46A758',
@@ -56,7 +55,7 @@ export function barOf(percent: number, color: string, width: number): string {
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${BAR_HEIGHT}" viewBox="0 0 ${width} ${BAR_HEIGHT}" preserveAspectRatio="none">` +
     `<rect width="${width}" height="${BAR_HEIGHT}" rx="3" fill="#888888" fill-opacity="0.28"/>` +
-    (filled > 0 ? `<rect width="${Math.max(BAR_HEIGHT, filled)}" height="${BAR_HEIGHT}" rx="3" fill="${HEX[color] ?? '#888888'}"/>` : '') +
+    (filled > 0 ? `<rect width="${Math.max(BAR_HEIGHT, filled)}" height="${BAR_HEIGHT}" rx="3" ${HEX[color] === undefined ? 'fill="currentColor" fill-opacity="0.6"' : `fill="${HEX[color]}"`}/>` : '') +
     '</svg>'
   )
 }

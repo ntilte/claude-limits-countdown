@@ -109,6 +109,8 @@ declare module 'claude-code' {
       taken: { id: number; at: number } | null
       // The pictures that came with a /later, on their way to it.
       handed: string[]
+      // Whether the messages past the first few are in sight too.
+      isShowingQueue: boolean
       isPicking: boolean
       isTyping: boolean
       // Someone pressed Stop and the person has sent nothing since, «Сейчас»

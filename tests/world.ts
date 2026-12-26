@@ -38,6 +38,23 @@ export const BAND = {
 
 export const START = { cwd: 'C:/', surface: 'desktop', isInteractive: true } as const
 export const LATER_TEXT = /^(Через \d|Меньше чем|Отправляю|Не ушло|Напиши|После|Когда закончит|Следом)/
+
+type Drawn = { key?: string; type?: string; props?: Record<string, unknown>; children?: readonly unknown[] }
+// The words in sight, and those of the card that shows under the pointer.
+export function wordsOf(node: unknown): { seen: string[]; card: string[] } {
+  if (typeof node !== 'object' || node === null) return { seen: [], card: [] }
+  const { type, props = {}, children = [] } = node as Drawn
+  if (type === 'Text') return { seen: [children.filter(child => typeof child === 'string' || typeof child === 'number').join('')], card: [] }
+  const parts = children.map(wordsOf)
+  const seen = parts.flatMap(part => part.seen)
+  const card = parts.flatMap(part => part.card)
+  return props.display === 'none' ? { seen: [], card: [...seen, ...card] } : { seen, card }
+}
+// The rows of waiting messages on the desktop: when, the text, the pictures.
+export async function queueRows(ui: { findAll(what: { type: 'Box' }): Promise<readonly unknown[]> }): Promise<{ seen: string[]; card: string[] }[]> {
+  return (await ui.findAll({ type: 'Box' })).filter(box => /^later-item-\d+-text$/.test((box as Drawn).key ?? '')).map(wordsOf)
+}
+
 // A command typed by the person, as the engine stamps it.
 export const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as const
 
